@@ -236,6 +236,12 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
           cache: 'gradle'
+          # Hashing this file too gives this job its own cache. Sharing the build job's
+          # cache meant the emulator test tooling was never saved, only downloaded.
+          cache-dependency-path: |
+            **/*.gradle*
+            **/gradle-wrapper.properties
+            .github/workflows/build.yml
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
