@@ -36,8 +36,11 @@ runs:
         FAILED=0
         TABLE_ROWS=""
 
-        for pattern in $RESULTS_GLOB; do
-          for f in $pattern; do
+        # Split into patterns without expanding them, then expand each one line by line:
+        # emulator result files have spaces in their names ("TEST-test(AVD) - 12-_app-.xml")
+        read -r -a PATTERNS <<< "$RESULTS_GLOB"
+        for pattern in "${PATTERNS[@]}"; do
+          while IFS= read -r f; do
             [ -f "$f" ] || continue
 
             T=$(grep -oP 'tests="\K[0-9]+' "$f" | head -1)
@@ -67,7 +70,7 @@ runs:
                 TABLE_ROWS="${TABLE_ROWS}| ❌ | ${TC_NAME} | ${TC_TIME}s |\n"
               fi
             done < <(grep '<testcase ' "$f")
-          done
+          done < <(compgen -G "$pattern")
         done
 
         PASSED=$((TOTAL - FAILED))
