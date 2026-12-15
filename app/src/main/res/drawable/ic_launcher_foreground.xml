@@ -1,15 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The assistant's "Thinking" orb: keep in step with ThinkingOrb in AssistPanel.kt -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
-    android:viewportHeight="108"
-    android:tint="#FFFFFF">
+    android:viewportHeight="108">
     <path
-        android:fillColor="@android:color/white"
-        android:pathData="M54,30 L54,54 L72,64 L69,69 L48,57 L48,30 Z"/>
+        android:fillColor="#6750A4"
+        android:pathData="M44,54a10,10 0 1,0 20,0a10,10 0 1,0 -20,0z"/>
     <path
-        android:pathData="M54,20 A34,34 0 1,1 53.99,20"
-        android:strokeWidth="3"
-        android:strokeColor="@android:color/white"/>
+        android:pathData="M51.73,28.1A26,26 0 0,1 79.9,56.27"
+        android:strokeColor="#6750A4"
+        android:strokeLineCap="round"
+        android:strokeWidth="4"/>
+    <path
+        android:pathData="M56.27,79.9A26,26 0 0,1 28.1,51.73"
+        android:strokeColor="#7D5260"
+        android:strokeLineCap="round"
+        android:strokeWidth="4"/>
 </vector>
