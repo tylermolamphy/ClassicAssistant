@@ -54,12 +54,12 @@ object IntentExtractor {
 
             Fields (use "" for anything not said; never invent details):
             - title: short, starting with a capital letter, in the speaker's language. Leave out the date, time, location and phrases like "remind me to" or "add to my calendar".
-            - start_date (YYYY-MM-DD) and start_time (24-hour HH:MM): when an event starts, or when a task is due.
+            - start_date (YYYY-MM-DD) and start_time (24-hour HH:MM): when an event starts, or when a task is due. Many tasks have no due date: if no day or time was said, leave both "". Never assume today.
             - end_date and end_time: only for events, and only if an end or a duration was said. For events over several days, end_date is the last day.
             - location: only for events.
             - notes: extra details that don't fit the other fields.
 
-            Dates are in the future unless clearly stated otherwise. "Next Tuesday" means the first Tuesday after today. If a time is given without a date, use today, or tomorrow if that time has already passed. If a time has no AM or PM, choose the one that makes sense, such as 3 PM for a dentist at 3.
+            Dates are in the future unless clearly stated otherwise. "Next Tuesday" means the first Tuesday after today. Only if a time was said without a date, use today, or tomorrow if that time has already passed. If a time has no AM or PM, choose the one that makes sense, such as 3 PM for a dentist at 3.
         """.trimIndent().replace(UPCOMING_PLACEHOLDER, upcoming)
     }
 
