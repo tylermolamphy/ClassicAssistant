@@ -1,6 +1,7 @@
 package com.tylermolamphy.sharetocalendar.data
 
 import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.provider.CalendarContract
 import com.tylermolamphy.sharetocalendar.model.CalendarEvent
@@ -42,6 +43,16 @@ class CalendarRepository(private val contentResolver: ContentResolver) {
         calendars
     }
 
+    suspend fun calendarExists(calendarId: Long): Boolean = withContext(Dispatchers.IO) {
+        contentResolver.query(
+            ContentUris.withAppendedId(CalendarContract.Calendars.CONTENT_URI, calendarId),
+            arrayOf(CalendarContract.Calendars._ID),
+            null,
+            null,
+            null
+        )?.use { it.count > 0 } ?: false
+    }
+
     suspend fun insertEvent(calendarId: Long, event: CalendarEvent): Long? = withContext(Dispatchers.IO) {
         val timeZone = TimeZone.getDefault().id
         val zoneId = ZoneId.systemDefault()
@@ -61,20 +72,10 @@ class CalendarRepository(private val contentResolver: ContentResolver) {
                 put(CalendarContract.Events.DTEND, startMillis + 24 * 60 * 60 * 1000)
                 put(CalendarContract.Events.EVENT_TIMEZONE, "UTC")
             } else {
-                val startDateTime = event.startDate
-                    .atTime(event.startTime!!)
-                    .atZone(zoneId)
-                    .toInstant()
-                    .toEpochMilli()
-                put(CalendarContract.Events.DTSTART, startDateTime)
-
-                val endTime = event.endTime ?: event.startTime.plusHours(1)
-                val endDateTime = event.startDate
-                    .atTime(endTime)
-                    .atZone(zoneId)
-                    .toInstant()
-                    .toEpochMilli()
-                put(CalendarContract.Events.DTEND, endDateTime)
+                val start = event.startDate.atTime(event.startTime!!)
+                val end   = event.endTime?.let { event.endDate.atTime(it) } ?: start.plusHours(1)
+                put(CalendarContract.Events.DTSTART, start.atZone(zoneId).toInstant().toEpochMilli())
+                put(CalendarContract.Events.DTEND, end.atZone(zoneId).toInstant().toEpochMilli())
             }
 
             if (event.location.isNotBlank()) {

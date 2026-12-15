@@ -1,6 +1,11 @@
 package com.tylermolamphy.sharetocalendar.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.text.format.DateFormat
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,7 +60,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.tylermolamphy.sharetocalendar.model.CalendarInfo
 import com.tylermolamphy.sharetocalendar.validation.InputValidation
 import com.tylermolamphy.sharetocalendar.viewmodel.EventConfirmationViewModel
 import java.time.Instant
@@ -66,7 +73,13 @@ import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
 
 private val DATE_FORMATTER = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy")
-private val TIME_FORMATTER = DateTimeFormatter.ofPattern("h:mm a")
+private val TIME_FORMATTER_12H = DateTimeFormatter.ofPattern("h:mm a")
+private val TIME_FORMATTER_24H = DateTimeFormatter.ofPattern("HH:mm")
+
+private val CALENDAR_PERMISSIONS = arrayOf(
+    Manifest.permission.READ_CALENDAR,
+    Manifest.permission.WRITE_CALENDAR
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,15 +101,40 @@ fun EventConfirmationScreen(
     var showStartTimePicker by remember { mutableStateOf(false) }
     var showEndTimePicker by remember { mutableStateOf(false) }
 
-    // Inline time validation error
-    var timeError by remember { mutableStateOf<String?>(null) }
+    val isTimeRangeValid = event.isAllDay ||
+        InputValidation.isValidTimeRange(event.startTime, event.endTime, event.endDayOffset)
+
+    // Saving needs calendar access, which may not be granted yet if the user shares
+    // text before ever opening the app itself.
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        if (CALENDAR_PERMISSIONS.all { result[it] == true }) {
+            viewModel.saveEvent()
+        } else {
+            Toast.makeText(
+                context,
+                "Calendar permission is required to save events. You can allow it in the app's system settings.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+    val onSave = {
+        val granted = CALENDAR_PERMISSIONS.all {
+            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        }
+        if (granted) viewModel.saveEvent() else permissionLauncher.launch(CALENDAR_PERMISSIONS)
+    }
 
     // Title field value — tracks text + cursor/selection independently of ViewModel string
-    var titleFieldValue by remember { mutableStateOf(TextFieldValue("")) }
+    var titleFieldValue by remember {
+        val title = viewModel.event.value.title
+        mutableStateOf(TextFieldValue(title, selection = TextRange(title.length)))
+    }
 
     LaunchedEffect(sharedText) {
-        if (sharedText.isNotBlank()) {
-            viewModel.parseSharedText(sharedText)  // suspend — awaits Default-dispatcher parse
+        // suspend — awaits Default-dispatcher parse; false if already parsed (e.g. after rotation)
+        if (sharedText.isNotBlank() && viewModel.parseSharedText(sharedText)) {
             val parsedTitle = viewModel.event.value.title
             titleFieldValue = if (parsedTitle.isNotEmpty()) {
                 // Title found — pre-fill fully selected so any keystroke replaces it
@@ -130,12 +168,25 @@ fun EventConfirmationScreen(
                 ).show()
                 viewModel.resetSaveResult()
             }
+            // Handled by CalendarPickerDialog below
+            is EventConfirmationViewModel.SaveResult.NeedsCalendar,
             EventConfirmationViewModel.SaveResult.Idle -> {}
         }
     }
 
+    (saveResult as? EventConfirmationViewModel.SaveResult.NeedsCalendar)?.let { result ->
+        CalendarPickerDialog(
+            calendars = result.calendars,
+            onSelect = { calendar ->
+                viewModel.resetSaveResult()
+                viewModel.selectCalendarAndSave(calendar.id)
+            },
+            onDismiss = { viewModel.resetSaveResult() }
+        )
+    }
+
     val dateFormatter = DATE_FORMATTER
-    val timeFormatter = TIME_FORMATTER
+    val timeFormatter = if (DateFormat.is24HourFormat(context)) TIME_FORMATTER_24H else TIME_FORMATTER_12H
 
     // M3 Date Picker Dialog
     if (showDatePicker) {
@@ -174,14 +225,14 @@ fun EventConfirmationScreen(
             onDismiss = { showStartTimePicker = false },
             onConfirm = { hour, minute ->
                 val newStart = LocalTime.of(hour, minute)
-                viewModel.updateEvent(event.copy(startTime = newStart))
-                // Revalidate end time against the new start
-                val currentEndTime = event.endTime
-                timeError = if (currentEndTime != null && !currentEndTime.isAfter(newStart)) {
-                    "End time must be after start time"
-                } else {
-                    null
-                }
+                viewModel.updateEvent(
+                    event.copy(
+                        startTime = newStart,
+                        endDayOffset = InputValidation.resolveEndDayOffset(
+                            newStart, event.endTime, event.endDayOffset
+                        )
+                    )
+                )
                 showStartTimePicker = false
             }
         )
@@ -196,14 +247,14 @@ fun EventConfirmationScreen(
             onDismiss = { showEndTimePicker = false },
             onConfirm = { hour, minute ->
                 val newEnd = LocalTime.of(hour, minute)
-                viewModel.updateEvent(event.copy(endTime = newEnd))
-                // Validate end against current start
-                val currentStartTime = event.startTime
-                timeError = if (currentStartTime != null && !newEnd.isAfter(currentStartTime)) {
-                    "End time must be after start time"
-                } else {
-                    null
-                }
+                viewModel.updateEvent(
+                    event.copy(
+                        endTime = newEnd,
+                        endDayOffset = InputValidation.resolveEndDayOffset(
+                            event.startTime, newEnd, event.endDayOffset
+                        )
+                    )
+                )
                 showEndTimePicker = false
             }
         )
@@ -223,7 +274,7 @@ fun EventConfirmationScreen(
                 },
                 actions = {
                     TextButton(
-                        onClick = { viewModel.saveEvent() },
+                        onClick = onSave,
                         modifier = Modifier.testTag("saveButton")
                     ) {
                         Text("Save")
@@ -285,10 +336,10 @@ fun EventConfirmationScreen(
                             event.copy(
                                 isAllDay = it,
                                 startTime = if (it) null else event.startTime ?: LocalTime.of(9, 0),
-                                endTime = if (it) null else event.endTime ?: LocalTime.of(10, 0)
+                                endTime = if (it) null else event.endTime ?: LocalTime.of(10, 0),
+                                endDayOffset = if (it) 0 else event.endDayOffset
                             )
                         )
-                        if (it) timeError = null
                     }
                 )
             }
@@ -344,7 +395,7 @@ fun EventConfirmationScreen(
                                 label = { Text("End") },
                                 modifier = Modifier.fillMaxWidth(),
                                 readOnly = true,
-                                isError = timeError != null,
+                                isError = !isTimeRangeValid,
                                 trailingIcon = {
                                     Icon(Icons.Default.Edit, contentDescription = "Pick end time")
                                 }
@@ -356,12 +407,21 @@ fun EventConfirmationScreen(
                             )
                         }
                     }
-                    if (timeError != null) {
+                    if (!isTimeRangeValid) {
                         Text(
-                            text = timeError!!,
+                            text = "End time must be after start time",
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(start = 4.dp)
+                        )
+                    } else if (event.endDayOffset > 0) {
+                        Text(
+                            text = "Ends ${event.endDate.format(dateFormatter)}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier
+                                .padding(start = 4.dp)
+                                .testTag("endDateLabel")
                         )
                     }
                 }
@@ -404,6 +464,42 @@ fun EventConfirmationScreen(
     }
 }
 
+@Composable
+private fun CalendarPickerDialog(
+    calendars: List<CalendarInfo>,
+    onSelect: (CalendarInfo) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Save to which calendar?") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    text = "This becomes your default. You can change it later by opening the app.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                calendars.forEach { calendar ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(calendar) }
+                            .padding(vertical = 12.dp)
+                    ) {
+                        Text(calendar.displayName, style = MaterialTheme.typography.bodyLarge)
+                        Text(calendar.accountName, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun M3TimePickerDialog(
@@ -416,7 +512,7 @@ private fun M3TimePickerDialog(
     val state = rememberTimePickerState(
         initialHour = initialHour,
         initialMinute = initialMinute,
-        is24Hour = android.text.format.DateFormat.is24HourFormat(context)
+        is24Hour = DateFormat.is24HourFormat(context)
     )
     AlertDialog(
         onDismissRequest = onDismiss,

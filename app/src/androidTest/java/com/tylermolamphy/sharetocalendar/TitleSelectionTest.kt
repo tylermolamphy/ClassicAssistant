@@ -1,14 +1,17 @@
 package com.tylermolamphy.sharetocalendar
 
 import android.content.Intent
+import android.os.ParcelFileDescriptor
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -183,5 +186,65 @@ class TitleSelectionTest {
                 }
             }
         }
+    }
+
+    // ── Editing state ─────────────────────────────────────────────────────────
+
+    private fun textOf(tag: String): String = composeTestRule.onNodeWithTag(tag)
+        .fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+
+    /** Recreating the activity (what rotation does) must not re-parse over the user's edits. */
+    @Test
+    fun edits_surviveActivityRecreation() {
+        val sharedText = "Gym session tomorrow at 3pm"
+        launchWithText(sharedText).use { scenario ->
+            waitForTitlePopulated()
+            composeTestRule.onNodeWithTag("titleField").performTextReplacement("Leg day")
+            composeTestRule.onNodeWithTag("descriptionField").performTextReplacement("Bring towel")
+
+            scenario.recreate()
+            composeTestRule.waitForIdle()
+            Thread.sleep(1_000)
+
+            assertEquals("Leg day", textOf("titleField"))
+            assertEquals("Bring towel", textOf("descriptionField"))
+        }
+    }
+
+    /** Text over the description limit is cut to fit, so the field stays editable. */
+    @Test
+    fun longSharedText_isCutToLimit_andStaysEditable() {
+        launchWithText("Gym tomorrow at 3pm\n" + "x".repeat(3_000)).use {
+            composeTestRule.waitUntil(5_000) {
+                runCatching { textOf("descriptionField").isNotEmpty() }.getOrDefault(false)
+            }
+            val before = textOf("descriptionField")
+            assertEquals(1_000, before.length)
+
+            composeTestRule.onNodeWithTag("descriptionField")
+                .performTextReplacement(before.dropLast(1))
+            assertEquals(999, textOf("descriptionField").length)
+        }
+    }
+
+    @Test
+    fun timeFields_follow24HourSetting() {
+        val original = shell("settings get system time_12_24").trim()
+        try {
+            shell("settings put system time_12_24 24")
+            launchWithText("Gym tomorrow at 3pm").use {
+                waitForTitlePopulated()
+                composeTestRule.onNodeWithText("15:00").assertExists()
+                composeTestRule.onNodeWithText("16:00").assertExists()
+            }
+        } finally {
+            if (original == "null") shell("settings delete system time_12_24")
+            else shell("settings put system time_12_24 $original")
+        }
+    }
+
+    private fun shell(command: String): String {
+        val output = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+        return ParcelFileDescriptor.AutoCloseInputStream(output).bufferedReader().use { it.readText() }
     }
 }

@@ -5,7 +5,9 @@ import android.content.ContentValues
 import android.content.Intent
 import android.provider.CalendarContract
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -14,8 +16,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import com.tylermolamphy.sharetocalendar.data.PreferencesRepository
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -124,7 +130,7 @@ class ShareFlowTest {
      * Launch [MainActivity] with an ACTION_SEND intent carrying [text],
      * wait for the save button, click it, and wait for the activity to finish.
      */
-    private fun shareTextAndSave(text: String) {
+    private fun shareTextAndSave(text: String, afterSaveTapped: () -> Unit = {}) {
         val intent = Intent(
             ApplicationProvider.getApplicationContext(),
             MainActivity::class.java
@@ -145,6 +151,7 @@ class ShareFlowTest {
             }
 
             composeTestRule.onNodeWithTag("saveButton").performClick()
+            afterSaveTapped()
 
             // Wait for the activity to finish (save success triggers finish())
             composeTestRule.waitUntil(15_000) {
@@ -193,5 +200,41 @@ class ShareFlowTest {
         assertFalse("Event should not exist before share", queryEventExists(text))
         shareTextAndSave(text)
         assertTrue("Event should exist after save", queryEventExists(text))
+    }
+
+    @Test
+    fun shareFlow_overnightEvent_endsNextDay() {
+        val text = "Party tomorrow 9pm-1am"
+        shareTextAndSave(text)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        context.contentResolver.query(
+            CalendarContract.Events.CONTENT_URI,
+            arrayOf(CalendarContract.Events.DTSTART, CalendarContract.Events.DTEND),
+            "${CalendarContract.Events.CALENDAR_ID} = ? AND ${CalendarContract.Events.DESCRIPTION} = ?",
+            arrayOf(testCalendarId.toString(), text),
+            null
+        )!!.use {
+            assertTrue("Event should exist after save", it.moveToFirst())
+            val zone = ZoneId.systemDefault()
+            val tomorrow = LocalDate.now().plusDays(1)
+            assertEquals(tomorrow.atTime(21, 0), Instant.ofEpochMilli(it.getLong(0)).atZone(zone).toLocalDateTime())
+            assertEquals(tomorrow.plusDays(1).atTime(1, 0), Instant.ofEpochMilli(it.getLong(1)).atZone(zone).toLocalDateTime())
+        }
+    }
+
+    /** With no usable default calendar, Save offers a choice instead of losing the event. */
+    @Test
+    fun shareFlow_missingDefaultCalendar_promptsForOne() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        runBlocking { PreferencesRepository(context).setSelectedCalendarId(Long.MAX_VALUE) }
+        val text = "Haircut tomorrow at 4pm"
+        shareTextAndSave(text) {
+            composeTestRule.waitUntil(15_000) {
+                composeTestRule.onAllNodesWithText("ShareFlow Test Calendar")
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithText("ShareFlow Test Calendar").performClick()
+        }
+        assertTrue("Event should exist after picking a calendar", queryEventExists(text))
     }
 }

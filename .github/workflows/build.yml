@@ -8,7 +8,8 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Only supersede PR builds. Builds of main publish releases, so let them finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   actions: read
@@ -286,6 +287,11 @@ jobs:
           ./gradlew connectedDebugAndroidTest \
             -Pandroid.testInstrumentationRunnerArguments.class="${NAMESPACE}.ShareFlowTest" || EXIT=1
 
+          cp -r app/build/outputs/androidTest-results /tmp/test-results-run4 2>/dev/null || true
+
+          ./gradlew connectedDebugAndroidTest \
+            -Pandroid.testInstrumentationRunnerArguments.class="${NAMESPACE}.TitleSelectionTest" || EXIT=1
+
           # connectedDebugAndroidTest uninstalls the APK after running, so reinstall it
           ./gradlew installDebug
 
@@ -354,7 +360,7 @@ jobs:
         id: ui-tests
         uses: ./.github/actions/parse-test-results
         with:
-          results-glob: "/tmp/test-results-run1/connected/*/TEST-*.xml /tmp/test-results-run2/connected/*/TEST-*.xml /tmp/test-results-run3/connected/*/TEST-*.xml app/build/outputs/androidTest-results/connected/*/TEST-*.xml"
+          results-glob: "/tmp/test-results-run1/connected/*/TEST-*.xml /tmp/test-results-run2/connected/*/TEST-*.xml /tmp/test-results-run3/connected/*/TEST-*.xml /tmp/test-results-run4/connected/*/TEST-*.xml app/build/outputs/androidTest-results/connected/*/TEST-*.xml"
 
       - name: Upload screenshots
         if: "!cancelled()"

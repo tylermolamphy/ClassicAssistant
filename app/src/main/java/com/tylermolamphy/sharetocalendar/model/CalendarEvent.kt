@@ -10,5 +10,9 @@ data class CalendarEvent(
     val endTime: LocalTime? = null,
     val location: String = "",
     val description: String = "",
-    val isAllDay: Boolean = false
-)
+    val isAllDay: Boolean = false,
+    /** Days between [startDate] and the day [endTime] falls on (1 = ends the next day). */
+    val endDayOffset: Long = 0
+) {
+    val endDate: LocalDate get() = startDate.plusDays(endDayOffset)
+}

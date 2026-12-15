@@ -42,6 +42,8 @@ The parser handles a wide range of natural language patterns:
 
 **Time Ranges**
 - Hyphen / dash: "9am-10am", "2-4pm" (start inherits end meridiem), "9:00–17:00"
+- Start inferred from context: "11-1pm" (11 AM to 1 PM)
+- Past midnight: "9pm-1am", "8pm-midnight", "10pm for 3 hours" (ends the next day)
 - From … to: "from 9am to 12pm"
 - With separators: "7:30 PM – 9:30 PM" (en dash, em dash)
 
@@ -63,7 +65,7 @@ The parser handles a wide range of natural language patterns:
 | Input | Result |
 |---|---|
 | Lunch with Sarah tomorrow at noon | Tomorrow · 12:00–13:00 · "Lunch with Sarah" |
-| Team meeting next Tuesday at 3pm for 1 hour in Conference Room B | Next Tue · 15:00–16:00 · "Conference Room B" |
+| Team meeting next Tuesday at 3pm for 1 hour in Conference Room B | Next Tue · 15:00–16:00 · "Team meeting" at Conference Room B |
 | Dentist appointment Jan 15 at 2:30pm | Jan 15 · 14:30–15:30 |
 | Team offsite tomorrow | All-day tomorrow |
 | Mon at 3pm | Next Monday · 15:00–16:00 |
