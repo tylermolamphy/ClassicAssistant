@@ -43,14 +43,24 @@ class CalendarRepository(private val contentResolver: ContentResolver) {
         calendars
     }
 
-    suspend fun calendarExists(calendarId: Long): Boolean = withContext(Dispatchers.IO) {
+    suspend fun calendarExists(calendarId: Long): Boolean = getCalendarName(calendarId) != null
+
+    /** Display name of the calendar, or null if it is not on this device. */
+    suspend fun getCalendarName(calendarId: Long): String? = withContext(Dispatchers.IO) {
         contentResolver.query(
             ContentUris.withAppendedId(CalendarContract.Calendars.CONTENT_URI, calendarId),
-            arrayOf(CalendarContract.Calendars._ID),
+            arrayOf(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME),
             null,
             null,
             null
-        )?.use { it.count > 0 } ?: false
+        )?.use { if (it.moveToFirst()) it.getString(0).orEmpty() else null }
+    }
+
+    /** Returns false if the event was already gone. */
+    suspend fun deleteEvent(eventId: Long): Boolean = withContext(Dispatchers.IO) {
+        contentResolver.delete(
+            ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId), null, null
+        ) > 0
     }
 
     suspend fun insertEvent(calendarId: Long, event: CalendarEvent): Long? = withContext(Dispatchers.IO) {
@@ -64,12 +74,12 @@ class CalendarRepository(private val contentResolver: ContentResolver) {
 
             if (event.isAllDay) {
                 put(CalendarContract.Events.ALL_DAY, 1)
-                val startMillis = event.startDate
-                    .atStartOfDay(ZoneId.of("UTC"))
-                    .toInstant()
-                    .toEpochMilli()
-                put(CalendarContract.Events.DTSTART, startMillis)
-                put(CalendarContract.Events.DTEND, startMillis + 24 * 60 * 60 * 1000)
+                // All-day events run from midnight UTC to midnight UTC after the last day
+                val utc = ZoneId.of("UTC")
+                val start = event.startDate.atStartOfDay(utc)
+                val end   = event.endDate.plusDays(1).atStartOfDay(utc)
+                put(CalendarContract.Events.DTSTART, start.toInstant().toEpochMilli())
+                put(CalendarContract.Events.DTEND, end.toInstant().toEpochMilli())
                 put(CalendarContract.Events.EVENT_TIMEZONE, "UTC")
             } else {
                 val start = event.startDate.atTime(event.startTime!!)

@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -53,6 +54,7 @@ import com.tylermolamphy.sharetocalendar.viewmodel.SettingsViewModel
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
+    onOpenVoiceSettings: () -> Unit,
     viewModel: SettingsViewModel = viewModel()
 ) {
     val calendars by viewModel.calendars.collectAsState()
@@ -94,6 +96,22 @@ fun SettingsScreen(
             AboutSection()
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+
+            Card(
+                onClick = onOpenVoiceSettings,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 16.dp)
+                    .testTag("voiceSettingsCard")
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("Voice assistant", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Hold the power button and say what to add",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
 
             if (!permissionGranted) {
                 PermissionRequest(

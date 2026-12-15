@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 android {
@@ -19,7 +20,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = versionCodeProp
-        versionName = "0.1.1"
+        versionName = "0.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -65,6 +66,11 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        // Lets code that only logs run in plain JUnit tests
+        unitTests.isReturnDefaultValues = true
+    }
+
     lint {
         // Suppress internal lint crash in NonNullableMutableLiveDataDetector (AGP tooling bug)
         disable += "NullSafeMutableLiveData"
@@ -87,7 +93,12 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     implementation("io.coil-kt.coil3:coil-compose:3.1.0")
 
+    implementation("androidx.work:work-runtime-ktx:2.10.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.0")
+
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 
     androidTestImplementation(platform("androidx.compose:compose-bom:2025.02.00"))
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
