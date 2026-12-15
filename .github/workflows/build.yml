@@ -16,6 +16,13 @@ permissions:
   contents: write
   pull-requests: write
 
+env:
+  # Maven Central sometimes rate-limits GitHub's runners (HTTP 429). Keep retrying each
+  # download for about two minutes (1 s, 2 s, 4 s, ...) instead of giving up after 3 seconds.
+  GRADLE_OPTS: >-
+    -Dorg.gradle.internal.repository.max.tentatives=8
+    -Dorg.gradle.internal.repository.initial.backoff=1000
+
 jobs:
   build:
     runs-on: ubuntu-latest

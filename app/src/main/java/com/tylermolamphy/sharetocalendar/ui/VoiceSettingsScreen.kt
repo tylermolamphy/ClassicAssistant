@@ -351,7 +351,7 @@ private fun PendingSection(pending: List<Capture>, onRetry: () -> Unit, onDiscar
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    capture.item?.title
+                    capture.unsaved.joinToString(", ") { it.item.title }.ifEmpty { null }
                         ?: capture.transcript
                         ?: "Recording from ${capture.spokenAtTime.format(RECORDED_AT)}",
                     style = MaterialTheme.typography.bodyLarge

@@ -33,12 +33,11 @@ class CaptureWorker(context: Context, parameters: WorkerParameters) :
             .forEach { capture ->
                 when (val outcome = processor.process(capture.id)) {
                     is Outcome.Saved -> {
-                        val time = outcome.item.describeWhen(DateFormat.is24HourFormat(applicationContext))
-                        notify(
-                            capture.id,
-                            "Added: ${outcome.item.title}",
-                            listOfNotNull(time, outcome.destination).joinToString(" · ")
-                        )
+                        notifySaved(capture.id, outcome.items)
+                        outcome.unsaved?.let { unsaved ->
+                            if (unsaved.reason == null) retry = true
+                            else notify("${capture.id}-unsaved", "A recording needs your attention", unsaved.reason)
+                        }
                     }
                     is Outcome.NotUnderstood ->
                         notify(capture.id, "Nothing was added", "Heard: “${outcome.transcript}”")
@@ -49,6 +48,21 @@ class CaptureWorker(context: Context, parameters: WorkerParameters) :
                 }
             }
         return if (retry) Result.retry() else Result.success()
+    }
+
+    private fun notifySaved(captureId: String, items: List<SavedItem>) {
+        val is24Hour = DateFormat.is24HourFormat(applicationContext)
+        fun details(saved: SavedItem) =
+            listOfNotNull(saved.item.describeWhen(is24Hour), saved.destination).joinToString(" · ")
+
+        val single = items.singleOrNull()
+        // A recording can be finished in several goes, so don't replace the earlier notification
+        val tag = "$captureId-${items.first().ref}"
+        if (single != null) {
+            notify(tag, "Added: ${single.item.title}", details(single))
+        } else {
+            notify(tag, "Added ${items.size} items", items.joinToString("\n") { "${it.item.title} · ${details(it)}" })
+        }
     }
 
     @SuppressLint("MissingPermission") // Checked below

@@ -32,7 +32,7 @@ Open the app and tap **Voice assistant** to set it up:
 3. For tasks, add a TickTick API token (TickTick web app > Settings > Account > API Token). Tasks go to your inbox unless you pick another list.
 4. Pick a default calendar on the main screen. Choose one from your Google account if events should sync to Google Calendar.
 
-Speak after the sound. Recording stops when you pause, or when you tap. The result is shown for a few seconds with **Undo** and **Edit**. If you're offline or a service is down, the recording is kept and added later.
+Speak after the sound. Recording stops when you pause, or when you tap. You can name several things at once: "do dishes, take out trash, and dentist Tuesday at 3" adds two tasks and an event. The result is shown for a few seconds with **Undo** and **Edit** for each item, plus **Undo all**. The sounds follow your ring volume, so they are off in silent mode. If you're offline or a service is down, the recording is kept and added later.
 
 **Privacy**
 - Recordings and transcripts are sent to OpenRouter and the companies running the models, restricted to providers that don't collect your data. Tasks are sent to TickTick.

@@ -18,14 +18,20 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,21 +53,26 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 
 private const val SAVED_VISIBLE_MS = 3_000L
+/** Extra reading time for each further item. */
+private const val EXTRA_ITEM_VISIBLE_MS = 1_500L
 private const val MESSAGE_VISIBLE_MS = 3_000L
 private const val ACTION_VISIBLE_MS = 8_000L
 
@@ -72,17 +83,18 @@ fun AssistPanel(
     level: StateFlow<Float>,
     onFinishSpeaking: () -> Unit,
     onUndo: (SavedRef) -> Unit,
+    onUndoAll: () -> Unit,
     onEdit: (SavedRef) -> Unit,
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
     onClose: () -> Unit
 ) {
     // Touching the panel keeps it open until the user closes it
-    var keepOpen by remember(state) { mutableStateOf(false) }
+    var keepOpen by remember(state::class) { mutableStateOf(false) }
     AutoClose(state, keepOpen, onClose)
 
     val haptics = LocalHapticFeedback.current
-    LaunchedEffect(state) {
+    LaunchedEffect(state::class) {
         if (state is AssistState.Listening || state is AssistState.Saved) {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         }
@@ -139,12 +151,8 @@ fun AssistPanel(
                             Title(current.transcript?.let { "“$it”" } ?: "Thinking…")
                         }
                         is AssistState.Saved -> SavedContent(
-                            current.result, keepOpen, onUndo, onEdit, onClose
+                            current, keepOpen, onUndo, onUndoAll, onEdit, onOpenSettings, onClose
                         )
-                        AssistState.Undoing -> {
-                            ThinkingOrb()
-                            Title("Removing…")
-                        }
                         is AssistState.Message -> {
                             Title(current.title)
                             current.detail?.let { Detail(it) }
@@ -169,7 +177,11 @@ private fun AutoClose(state: AssistState, keepOpen: Boolean, onClose: () -> Unit
     LaunchedEffect(state, keepOpen) {
         val visibleMs = when {
             keepOpen -> null
-            state is AssistState.Saved -> SAVED_VISIBLE_MS
+            state is AssistState.Saved -> when {
+                state.items.any { it.status == SavedRow.Status.REMOVING } -> null
+                state.unsaved?.reason != null -> ACTION_VISIBLE_MS
+                else -> SAVED_VISIBLE_MS + (state.items.size - 1) * EXTRA_ITEM_VISIBLE_MS
+            }
             state is AssistState.Message ->
                 if (state.needsSettings || state.canRetry) ACTION_VISIBLE_MS else MESSAGE_VISIBLE_MS
             else -> null
@@ -184,31 +196,148 @@ private fun AutoClose(state: AssistState, keepOpen: Boolean, onClose: () -> Unit
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SavedContent(
-    result: Outcome.Saved,
+    state: AssistState.Saved,
     keepOpen: Boolean,
     onUndo: (SavedRef) -> Unit,
+    onUndoAll: () -> Unit,
     onEdit: (SavedRef) -> Unit,
+    onOpenSettings: () -> Unit,
     onClose: () -> Unit
 ) {
-    val is24Hour = DateFormat.is24HourFormat(LocalContext.current)
-    val isEvent = result.item.type == SpokenItem.Type.EVENT
+    val single = state.items.singleOrNull()
     Text(
-        text = if (isEvent) "Event added to ${result.destination}" else "Task added to ${result.destination}",
+        text = savedHeading(state.items),
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.primary,
         textAlign = TextAlign.Center
     )
-    Title(result.item.title)
-    result.item.describeWhen(is24Hour)?.let { Detail(if (isEvent) it else "Due $it") }
-    result.item.location.takeIf { it.isNotBlank() }?.let { Detail(it) }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = { onUndo(result.ref) }) { Text("Undo") }
-        TextButton(onClick = { onEdit(result.ref) }) { Text("Edit") }
+    if (single != null) {
+        Title(single.saved.item.title)
+        single.details(showDestination = false)?.let { Detail(it) }
+        single.error?.let { ErrorText(it) }
+    } else {
+        // The list scrolls so the buttons below it always stay reachable
+        Column(
+            modifier = Modifier
+                .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.5f).dp)
+                .verticalScroll(rememberScrollState())
+                .testTag("savedItems")
+        ) {
+            val sameDestination = state.items.distinctBy { it.saved.destination }.size == 1
+            state.items.forEachIndexed { index, row ->
+                if (index > 0) HorizontalDivider()
+                SavedItemRow(row, showDestination = !sameDestination, onUndo, onEdit)
+            }
+        }
+    }
+    state.unsaved?.let { unsaved ->
+        val what = if (unsaved.count == 1) "1 more item" else "${unsaved.count} more items"
+        Detail(
+            if (unsaved.reason == null) "$what will be added when the connection works again."
+            else "$what kept, but not added yet. ${unsaved.reason}"
+        )
+    }
+    val canUndo = state.items.any { it.status == SavedRow.Status.ADDED }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+        if (single != null) {
+            TextButton(
+                onClick = { onUndo(single.saved.ref) },
+                enabled = canUndo
+            ) { Text(single.undoLabel()) }
+            TextButton(onClick = { onEdit(single.saved.ref) }, enabled = canUndo) { Text("Edit") }
+        }
+        if (single == null || state.unsaved != null) {
+            TextButton(onClick = onUndoAll, enabled = canUndo || state.unsaved != null) { Text("Undo all") }
+        }
+        if (state.unsaved?.reason != null) {
+            TextButton(onClick = onOpenSettings) { Text("Open settings") }
+        }
         if (keepOpen) TextButton(onClick = onClose) { Text("Done") }
     }
 }
+
+@Composable
+private fun SavedItemRow(
+    row: SavedRow,
+    showDestination: Boolean,
+    onUndo: (SavedRef) -> Unit,
+    onEdit: (SavedRef) -> Unit
+) {
+    val item = row.saved.item
+    val canUndo = row.status == SavedRow.Status.ADDED
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleMedium,
+                textDecoration = if (row.status == SavedRow.Status.REMOVED) TextDecoration.LineThrough else null,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            row.details(showDestination)?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            row.error?.let { ErrorText(it) }
+        }
+        TextButton(
+            onClick = { onUndo(row.saved.ref) },
+            enabled = canUndo,
+            modifier = Modifier.semantics { contentDescription = "${row.undoLabel()} ${item.title}" }
+        ) { Text(row.undoLabel()) }
+        if (canUndo) {
+            TextButton(
+                onClick = { onEdit(row.saved.ref) },
+                modifier = Modifier.semantics { contentDescription = "Edit ${item.title}" }
+            ) { Text("Edit") }
+        }
+    }
+}
+
+private fun savedHeading(items: List<SavedRow>): String {
+    val types = items.map { it.saved.item.type }.distinct()
+    val noun = when (types.singleOrNull()) {
+        SpokenItem.Type.EVENT -> "event"
+        SpokenItem.Type.TASK -> "task"
+        null -> "item"
+    }
+    val what = if (items.size == 1) noun.replaceFirstChar(Char::uppercase) else "${items.size} ${noun}s"
+    val destination = items.map { it.saved.destination }.distinct().singleOrNull()
+    return if (destination != null) "$what added to $destination" else "$what added"
+}
+
+private fun SavedRow.undoLabel(): String = when (status) {
+    SavedRow.Status.ADDED -> "Undo"
+    SavedRow.Status.REMOVING -> "Removing…"
+    SavedRow.Status.REMOVED -> "Removed"
+}
+
+@Composable
+private fun SavedRow.details(showDestination: Boolean): String? {
+    val item = saved.item
+    val time = item.describeWhen(DateFormat.is24HourFormat(LocalContext.current))
+    return listOfNotNull(
+        if (time != null && item.type == SpokenItem.Type.TASK) "Due $time" else time,
+        item.location.ifBlank { null },
+        saved.destination.takeIf { showDestination }
+    ).joinToString(" · ").ifEmpty { null }
+}
+
+@Composable
+private fun ErrorText(text: String) = Text(
+    text = text,
+    style = MaterialTheme.typography.bodySmall,
+    color = MaterialTheme.colorScheme.error
+)
 
 @Composable
 private fun Title(text: String) = Text(

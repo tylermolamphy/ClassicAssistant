@@ -18,13 +18,13 @@ class IntentExtractorTest {
 
     private val today = LocalDate.of(2026, 12, 15)
 
-    private fun parse(vararg fields: Pair<String, String>): SpokenItem? = IntentExtractor.parseReply(
-        fields.joinToString(",", "{", "}") { (k, v) -> "\"$k\":\"$v\"" }, today
-    )
+    private fun parse(vararg fields: Pair<String, String>): SpokenItem = IntentExtractor.parseReply(
+        fields.joinToString(",", "{\"items\":[{", "}]}") { (k, v) -> "\"$k\":\"$v\"" }, today
+    ).single()
 
     @Test
     fun `event without an end lasts an hour`() {
-        val item = parse("type" to "event", "title" to "Dentist", "start_date" to "2026-12-22", "start_time" to "15:00")!!
+        val item = parse("type" to "event", "title" to "Dentist", "start_date" to "2026-12-22", "start_time" to "15:00")
         assertEquals(Type.EVENT, item.type)
         assertEquals("16:00", item.endTime)
         assertEquals(0L, item.endDayOffset)
@@ -40,10 +40,10 @@ class IntentExtractorTest {
             val item = parse(
                 "type" to "event", "title" to "Party", "start_date" to "2026-12-18",
                 "start_time" to "22:00", "end_date" to endDate, "end_time" to "01:00"
-            )!!
+            )
             assertEquals(endDate, "01:00" to 1L, item.endTime to item.endDayOffset)
         }
-        val late = parse("type" to "event", "title" to "Drinks", "start_date" to "2026-12-18", "start_time" to "23:30")!!
+        val late = parse("type" to "event", "title" to "Drinks", "start_date" to "2026-12-18", "start_time" to "23:30")
         assertEquals("00:30" to 1L, late.endTime to late.endDayOffset)
     }
 
@@ -52,7 +52,7 @@ class IntentExtractorTest {
         val item = parse(
             "type" to "event", "title" to "Trip", "start_date" to "2026-12-18",
             "start_time" to "10:00", "end_date" to "2026-12-10", "end_time" to "12:00"
-        )!!
+        )
         assertEquals("11:00" to 0L, item.endTime to item.endDayOffset)
     }
 
@@ -60,7 +60,7 @@ class IntentExtractorTest {
     fun `all-day events can last several days`() {
         val item = parse(
             "type" to "event", "title" to "Vacation", "start_date" to "2027-01-04", "end_date" to "2027-01-08"
-        )!!
+        )
         val event = item.toCalendarEvent("")
         assertTrue(event.isAllDay)
         assertEquals(LocalDate.of(2027, 1, 8), event.endDate)
@@ -69,34 +69,49 @@ class IntentExtractorTest {
 
     @Test
     fun `time without a date means the day it was spoken`() {
-        assertEquals("2026-12-15", parse("type" to "task", "title" to "Call mom", "start_time" to "17:00")!!.date)
+        assertEquals("2026-12-15", parse("type" to "task", "title" to "Call mom", "start_time" to "17:00").date)
     }
 
     @Test
     fun `event without any date becomes a task`() {
-        assertEquals(Type.TASK, parse("type" to "event", "title" to "Lunch with Sam")!!.type)
+        assertEquals(Type.TASK, parse("type" to "event", "title" to "Lunch with Sam").type)
     }
 
     @Test
-    fun `none means nothing to add`() {
-        assertNull(parse("type" to "none"))
+    fun `no items means nothing to add`() {
+        assertTrue(IntentExtractor.parseReply("{\"items\":[]}", today).isEmpty())
+    }
+
+    @Test
+    fun `every item is returned in order`() {
+        val reply = """{"items":[{"type":"task","title":"Do dishes"},
+            {"type":"event","title":"Dentist","start_date":"2026-12-22","start_time":"15:00"},
+            {"type":"task","title":"Take out trash","start_date":"2026-12-16"}]}"""
+        val items = IntentExtractor.parseReply(reply, today)
+        assertEquals(listOf("Do dishes", "Dentist", "Take out trash"), items.map { it.title })
+        assertEquals(listOf(Type.TASK, Type.EVENT, Type.TASK), items.map { it.type })
+        assertEquals(listOf(null, "2026-12-22", "2026-12-16"), items.map { it.date })
     }
 
     @Test
     fun `reply wrapped in a code block still works`() {
-        val reply = "```json\n{\"type\":\"task\",\"title\":\"Buy milk\"}\n```"
-        assertEquals("Buy milk", IntentExtractor.parseReply(reply, today)!!.title)
+        val reply = "```json\n{\"items\":[{\"type\":\"task\",\"title\":\"Buy milk\"}]}\n```"
+        assertEquals("Buy milk", IntentExtractor.parseReply(reply, today).single().title)
     }
 
     @Test
     fun `unusable replies are rejected so they can be retried`() {
         val replies = listOf(
-            "", "}{", "Sorry, I can't", "[]", "{\"title\":\"x\"}",
+            "", "}{", "Sorry, I can't", "[]", "{}", "{\"type\":\"task\",\"title\":\"x\"}",
+            // Cut off part way
+            "{\"items\":[{\"type\":\"task\",\"title\":\"x\"},{\"type\":\"ta"
+        ) + listOf(
+            "{\"title\":\"x\"}",
             "{\"type\":\"reminder\",\"title\":\"x\"}",
             "{\"type\":\"task\",\"title\":\" \"}",
             "{\"type\":\"event\",\"title\":\"x\",\"start_date\":\"2026-02-30\"}",
             "{\"type\":\"event\",\"title\":\"x\",\"start_date\":\"2026-12-20\",\"start_time\":\"3pm\"}"
-        )
+        ).map { bad -> "{\"items\":[{\"type\":\"task\",\"title\":\"fine\"},$bad]}" }
         for (reply in replies) {
             val error = assertThrows(reply, ServiceException::class.java) { IntentExtractor.parseReply(reply, today) }
             assertTrue(reply, error.retryable)

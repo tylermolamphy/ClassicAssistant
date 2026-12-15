@@ -46,6 +46,7 @@ class AssistActivity : ComponentActivity() {
                     level = viewModel.level,
                     onFinishSpeaking = viewModel::finishSpeaking,
                     onUndo = viewModel::undo,
+                    onUndoAll = viewModel::undoAll,
                     onEdit = ::edit,
                     onRetry = viewModel::start,
                     onOpenSettings = { openUnlocked(MainActivity.voiceSettingsIntent(this)) },
