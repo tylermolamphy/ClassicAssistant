@@ -51,7 +51,7 @@ class OpenRouterClient(
                 addJsonObject { put("role", "system"); put("content", system) }
                 addJsonObject { put("role", "user"); put("content", user) }
             }
-            put("max_tokens", 1000)
+            put("max_tokens", MAX_REPLY_TOKENS)
             putJsonObject("response_format") {
                 put("type", "json_schema")
                 putJsonObject("json_schema") {
@@ -107,5 +107,7 @@ class OpenRouterClient(
 
     private companion object {
         const val SERVICE = "OpenRouter"
+        /** Room for far more items than fit in one recording, so a list is never cut off. */
+        const val MAX_REPLY_TOKENS = 4000
     }
 }

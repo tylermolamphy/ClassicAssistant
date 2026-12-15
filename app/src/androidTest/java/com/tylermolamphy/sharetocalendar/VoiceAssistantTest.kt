@@ -7,7 +7,10 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.CalendarContract
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -67,7 +70,9 @@ class VoiceAssistantTest {
     private var calendarId = -1L
 
     @Volatile private var online = true
-    @Volatile private var item = JSONObject()
+    @Volatile private var items = listOf<JSONObject>()
+    @Volatile private var tickTickUp = true
+    private val taskCount = java.util.concurrent.atomic.AtomicInteger()
     @Volatile private var recording: ByteArray? = byteArrayOf(1, 2, 3)
     private val requests = java.util.Collections.synchronizedList(mutableListOf<String>())
 
@@ -75,13 +80,14 @@ class VoiceAssistantTest {
         val request = chain.request()
         requests += "${request.method} ${request.url.encodedPath}"
         if (!online) throw IOException("offline")
+        if (!tickTickUp && request.url.host == "api.ticktick.com") throw IOException("TickTick is down")
         val body = when {
             request.url.encodedPath.endsWith("/audio/transcriptions") -> """{"text":"what I said"}"""
             request.url.encodedPath.endsWith("/chat/completions") -> JSONObject().put(
                 "choices",
-                JSONArray().put(JSONObject().put("message", JSONObject().put("content", item.toString())))
+                JSONArray().put(JSONObject().put("message", JSONObject().put("content", JSONObject().put("items", JSONArray(items)).toString())))
             ).toString()
-            request.url.encodedPath.endsWith("/task") -> """{"id":"t1","projectId":"inbox1","title":"Buy milk"}"""
+            request.url.encodedPath.endsWith("/task") -> """{"id":"t${taskCount.incrementAndGet()}","projectId":"inbox1"}"""
             else -> "{}"
         }
         Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
@@ -162,13 +168,15 @@ class VoiceAssistantTest {
         compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
     }
 
+    private fun task(title: String) = JSONObject(mapOf("type" to "task", "title" to title))
+
     private fun dentist() = JSONObject(
         mapOf("type" to "event", "title" to "Dentist", "start_date" to LocalDate.now().plusDays(1).toString(), "start_time" to "15:00")
     )
 
     @Test
     fun event_isSaved_shown_andScreenCloses() {
-        item = dentist()
+        items = listOf(dentist())
         launch().use { scenario ->
             waitForText("Event added to Voice Test")
             compose.onNodeWithText("Dentist").assertExists()
@@ -180,7 +188,7 @@ class VoiceAssistantTest {
 
     @Test
     fun undo_removesTheEvent() {
-        item = dentist()
+        items = listOf(dentist())
         launch().use {
             waitForText("Undo")
             compose.onNodeWithText("Undo").performClick()
@@ -191,7 +199,7 @@ class VoiceAssistantTest {
 
     @Test
     fun task_goesToTickTick_andUndoDeletesIt() {
-        item = JSONObject(mapOf("type" to "task", "title" to "Buy milk"))
+        items = listOf(task("Buy milk"))
         launch().use {
             waitForText("Task added to Inbox")
             assertTrue(requests.toString(), "POST /open/v1/task" in requests)
@@ -203,8 +211,81 @@ class VoiceAssistantTest {
     }
 
     @Test
+    fun severalItems_canBeUndoneOneByOne() {
+        items = listOf(task("Do dishes"), dentist(), task("Take out trash"))
+        launch().use {
+            waitForText("3 items added")
+            assertEquals(listOf("Dentist"), eventTitles())
+            compose.onNodeWithContentDescription("Undo Do dishes").performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithContentDescription("Removed Do dishes").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(listOf("DELETE /open/v1/project/inbox1/task/t1"), requests.filter { it.startsWith("DELETE") })
+            assertEquals(listOf("Dentist"), eventTitles())
+
+            compose.onNodeWithContentDescription("Undo Dentist").performClick()
+            compose.waitUntil(10_000) { eventTitles().isEmpty() }
+            compose.onNodeWithContentDescription("Undo Take out trash").performClick()
+            waitForText("Removed")
+        }
+    }
+
+    @Test
+    fun severalItems_undoAllRemovesEverything() {
+        items = (1..8).map { task("Task $it") } + dentist()
+        launch().use {
+            waitForText("9 items added")
+            compose.onNodeWithText("Undo all").assertIsDisplayed().performClick()
+            waitForText("Removed")
+            assertEquals(8, requests.count { it.startsWith("DELETE") })
+            assertTrue(eventTitles().isEmpty())
+        }
+    }
+
+    @Test
+    fun severalItems_cardClosesByItself() {
+        items = listOf(task("Do dishes"), task("Take out trash"))
+        launch().use { scenario ->
+            waitForText("2 tasks added to Inbox")
+            compose.waitUntil(15_000) { scenario.state == Lifecycle.State.DESTROYED }
+        }
+        assertTrue(requests.none { it.startsWith("DELETE") })
+    }
+
+    @Test
+    fun partlyOffline_savesTheRest_andUndoAllCancelsWhatIsLeft() {
+        items = listOf(task("Buy milk"), dentist())
+        tickTickUp = false
+        launch().use {
+            waitForText("1 more item will be added when the connection works again.")
+            assertEquals(listOf("Dentist"), eventTitles())
+            assertEquals(1, AssistGraph.captureStore(context).list().size)
+            compose.onNodeWithText("Undo all").performClick()
+            waitForText("Removed")
+        }
+        assertTrue(eventTitles().isEmpty())
+        assertTrue(AssistGraph.captureStore(context).list().isEmpty())
+    }
+
+    @Test
+    fun failedUndo_isExplained_andCanBeRetried() {
+        items = listOf(task("Do dishes"), task("Take out trash"))
+        launch().use {
+            waitForText("2 tasks added to Inbox")
+            tickTickUp = false
+            compose.onNodeWithText("Undo all").performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("Couldn't undo.", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size == 2
+            }
+            tickTickUp = true
+            compose.onNodeWithText("Undo all").performClick()
+            waitForText("Removed")
+        }
+    }
+
+    @Test
     fun offline_recordingIsKept_andAddedLater() {
-        item = dentist()
+        items = listOf(dentist())
         online = false
         launch().use { waitForText("Saved for later") }
         assertEquals(1, AssistGraph.captureStore(context).list().size)
@@ -234,7 +315,7 @@ class VoiceAssistantTest {
 
     @Test
     fun rotation_doesNotRecordOrSaveTwice() {
-        item = dentist()
+        items = listOf(dentist())
         launch().use { scenario ->
             waitForText("Event added to Voice Test")
             scenario.recreate()

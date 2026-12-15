@@ -6,6 +6,7 @@ import com.tylermolamphy.sharetocalendar.assist.CaptureStore
 import com.tylermolamphy.sharetocalendar.assist.EventStore
 import com.tylermolamphy.sharetocalendar.assist.Outcome
 import com.tylermolamphy.sharetocalendar.assist.SavedRef
+import com.tylermolamphy.sharetocalendar.assist.Unsaved
 import com.tylermolamphy.sharetocalendar.assist.VoiceConfig
 import com.tylermolamphy.sharetocalendar.model.CalendarEvent
 import com.tylermolamphy.sharetocalendar.network.OpenRouterClient
@@ -13,6 +14,9 @@ import com.tylermolamphy.sharetocalendar.network.TickTickClient
 import java.time.Instant
 import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -73,8 +77,16 @@ class CaptureProcessorTest {
     private fun process(capture: Capture) = runBlocking { processor().process(capture.id) }
     private fun reply(body: String, code: Int = 200) = server.enqueue(MockResponse().setResponseCode(code).setBody(body))
     private fun replyTranscript(text: String) = reply("""{"text":"$text"}""")
-    private fun replyItem(json: String) =
+    private fun replyItems(vararg items: String) {
+        val json = items.joinToString(",", """{"items":[""", "]}")
         reply("""{"choices":[{"message":{"content":"${json.replace("\"", "\\\"")}"}}]}""")
+    }
+    private fun replyCreated(id: String, title: String) =
+        reply("""{"id":"$id","projectId":"inbox1","title":"$title"}""")
+    private fun taskNamed(title: String) = """{"type":"task","title":"$title"}"""
+    private fun loseReply() = server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+    private val Outcome.saved get() = (this as Outcome.Saved).items
+    private val Outcome.titles get() = saved.map { it.item.title }
     private fun requests(): List<RecordedRequest> =
         generateSequence { server.takeRequest(50, TimeUnit.MILLISECONDS) }.toList()
 
@@ -85,16 +97,16 @@ class CaptureProcessorTest {
 
     @Test
     fun `event goes to the calendar and the recording is deleted`() {
-        replyTranscript("dentist tuesday at 3"); replyItem(event)
-        val outcome = process(capture()) as Outcome.Saved
-        assertEquals("Home", outcome.destination)
+        replyTranscript("dentist tuesday at 3"); replyItems(event)
+        val outcome = process(capture())
+        assertEquals("Home", outcome.saved.single().destination)
         assertEquals("dentist tuesday at 3", events.saved.single().description)
         assertEquals(0, folder.root.resolve("captures").list()!!.size)
     }
 
     @Test
     fun `requests carry the key, audio and privacy setting`() {
-        replyTranscript("dentist"); replyItem(event)
+        replyTranscript("dentist"); replyItems(event)
         process(capture())
         val (speech, text) = requests()
         assertEquals("/or/audio/transcriptions", speech.path)
@@ -109,17 +121,17 @@ class CaptureProcessorTest {
 
     @Test
     fun `task goes to the TickTick inbox and can be undone`() {
-        replyTranscript("buy milk"); replyItem(task)
+        replyTranscript("buy milk"); replyItems(task)
         reply("""{"id":"t1","projectId":"inbox123","title":"Buy milk"}""")
-        val outcome = process(capture()) as Outcome.Saved
-        assertEquals(SavedRef.Task("inbox123", "t1"), outcome.ref)
+        val ref = process(capture()).saved.single().ref
+        assertEquals(SavedRef.Task("inbox123", "t1"), ref)
         val create = requests()[2]
         assertEquals("/tt/task", create.path)
         assertEquals("Bearer tt-token", create.getHeader("Authorization"))
         assertEquals("""{"title":"Buy milk"}""", create.body.readUtf8())
 
         reply("")
-        runBlocking { processor().undo(outcome.ref) }
+        runBlocking { processor().undo(ref) }
         val delete = requests().single()
         assertEquals("DELETE /tt/project/inbox123/task/t1", "${delete.method} ${delete.path}")
     }
@@ -132,7 +144,7 @@ class CaptureProcessorTest {
         assertEquals("dentist", store.get(capture.id)!!.transcript)
         requests()
 
-        replyItem(event)
+        replyItems(event)
         assertTrue(process(capture) is Outcome.Saved)
         assertEquals(listOf("/or/chat/completions"), requests().map { it.path })
         assertEquals(1, events.saved.size)
@@ -140,8 +152,8 @@ class CaptureProcessorTest {
 
     private fun submitWithLostReply(): Capture {
         val capture = capture()
-        replyTranscript("buy milk"); replyItem(task)
-        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        replyTranscript("buy milk"); replyItems(task)
+        loseReply()
         assertEquals(Outcome.Later, process(capture))
         requests()
         return capture
@@ -152,7 +164,7 @@ class CaptureProcessorTest {
         val capture = submitWithLostReply()
         val id = objectId(Instant.now())
         reply("""{"tasks":[{"id":"$id","projectId":"inbox1","title":"Buy milk"}]}""")
-        assertEquals(SavedRef.Task("inbox1", id), (process(capture) as Outcome.Saved).ref)
+        assertEquals(SavedRef.Task("inbox1", id), process(capture).saved.single().ref)
         assertEquals(listOf("GET /tt/project/inbox/data"), requests().map { "${it.method} ${it.path}" })
     }
 
@@ -162,7 +174,105 @@ class CaptureProcessorTest {
         val old = objectId(Instant.now().minusSeconds(86_400))
         reply("""{"tasks":[{"id":"$old","projectId":"inbox1","title":"Buy milk"}]}""")
         reply("""{"id":"new","projectId":"inbox1","title":"Buy milk"}""")
-        assertEquals(SavedRef.Task("inbox1", "new"), (process(capture) as Outcome.Saved).ref)
+        assertEquals(SavedRef.Task("inbox1", "new"), process(capture).saved.single().ref)
+    }
+
+    @Test
+    fun `every item is saved where it belongs`() {
+        replyTranscript("dishes, dentist and trash")
+        replyItems(taskNamed("Do dishes"), event, taskNamed("Take out trash"))
+        replyCreated("t1", "Do dishes"); replyCreated("t2", "Take out trash")
+        val outcome = process(capture())
+        assertEquals(listOf("Do dishes", "Dentist", "Take out trash"), outcome.titles)
+        assertEquals(
+            listOf(SavedRef.Task("inbox1", "t1"), SavedRef.Event(1), SavedRef.Task("inbox1", "t2")),
+            outcome.saved.map { it.ref }
+        )
+        assertNull((outcome as Outcome.Saved).unsaved)
+        // The transcript is mostly about the other items
+        assertEquals("", events.saved.single().description)
+        assertTrue(store.list().isEmpty())
+    }
+
+    @Test
+    fun `only items that failed are retried`() {
+        val capture = capture()
+        replyTranscript("a, b, c and dentist")
+        replyItems(taskNamed("A"), taskNamed("B"), taskNamed("C"), event)
+        replyCreated("t1", "A"); reply("", 503)
+        val first = process(capture)
+        // C isn't attempted while TickTick is down, but the calendar doesn't depend on it
+        assertEquals(listOf("A", "Dentist"), first.titles)
+        assertEquals(Unsaved(2, null), (first as Outcome.Saved).unsaved)
+        assertEquals(4, requests().size)
+
+        reply("""{"tasks":[]}"""); replyCreated("t2", "B"); replyCreated("t3", "C")
+        val second = process(capture)
+        assertEquals(listOf("B", "C"), second.titles)
+        assertNull((second as Outcome.Saved).unsaved)
+        assertEquals(1, events.saved.size)
+        assertTrue(store.list().isEmpty())
+    }
+
+    @Test
+    fun `missing TickTick token doesn't hold back events`() {
+        config = config.copy(tickTickToken = null)
+        val capture = capture()
+        replyTranscript("milk and dentist"); replyItems(task, event)
+        val outcome = process(capture) as Outcome.Saved
+        assertEquals(listOf("Dentist"), outcome.titles)
+        assertEquals(1, outcome.unsaved!!.count)
+        assertTrue(outcome.unsaved!!.reason!!.contains("TickTick token"))
+        assertEquals(listOf("Buy milk"), store.get(capture.id)!!.unsaved.map { it.item.title })
+
+        config = config.copy(tickTickToken = "tt-token")
+        store.unblockAll()
+        replyCreated("t1", "Buy milk")
+        assertEquals(listOf("Buy milk"), process(capture).titles)
+        assertEquals(1, events.saved.size)
+    }
+
+    @Test
+    fun `the same thing asked for twice isn't mistaken for a lost reply`() {
+        val capture = capture()
+        val first = objectId(Instant.now())
+        replyTranscript("buy milk and buy milk"); replyItems(task, task)
+        replyCreated(first, "Buy milk"); loseReply()
+        assertEquals(1, process(capture).saved.size)
+
+        reply("""{"tasks":[{"id":"$first","projectId":"inbox1","title":"Buy milk"}]}""")
+        replyCreated("second", "Buy milk")
+        assertEquals(SavedRef.Task("inbox1", "second"), process(capture).saved.single().ref)
+    }
+
+    @Test
+    fun `stopping part way keeps what was saved and finishes the rest later`() = runBlocking<Unit> {
+        val capture = capture()
+        replyTranscript("a and b"); replyItems(taskNamed("A"), taskNamed("B"))
+        replyCreated("t1", "A")
+        val saved = mutableListOf<String>()
+        val job = launch(start = CoroutineStart.LAZY) {
+            processor().process(capture.id, onSaved = { saved += it.item.title; coroutineContext.cancel() })
+        }
+        job.join()
+        assertEquals(listOf("A"), saved)
+        assertEquals(listOf("B"), store.get(capture.id)!!.unsaved.map { it.item.title })
+
+        replyCreated("t2", "B")
+        assertEquals(listOf("B"), processor().process(capture.id).titles)
+    }
+
+    @Test
+    fun `recordings waiting since version 0_2_0 still work`() {
+        val capture = capture()
+        folder.root.resolve("captures/${capture.id}.json").writeText(
+            """{"id":"${capture.id}","spokenAt":"${capture.spokenAt}","transcript":"buy milk",""" +
+                """"item":{"type":"TASK","title":"Buy milk"},"taskSubmitted":true,"attempts":1}"""
+        )
+        val id = objectId(Instant.now())
+        reply("""{"tasks":[{"id":"$id","projectId":"inbox1","title":"Buy milk"}]}""")
+        assertEquals(SavedRef.Task("inbox1", id), process(capture).saved.single().ref)
+        assertEquals(1, requests().size)
     }
 
     @Test
@@ -174,7 +284,7 @@ class CaptureProcessorTest {
 
         val noToken = capture()
         config = config.copy(tickTickToken = null)
-        replyTranscript("buy milk"); replyItem(task)
+        replyTranscript("buy milk"); replyItems(task)
         assertTrue((process(noToken) as Outcome.Blocked).reason.contains("TickTick token"))
 
         store.unblockAll()
@@ -207,7 +317,7 @@ class CaptureProcessorTest {
     fun `blank transcript and nothing to add are dropped`() {
         replyTranscript(" ")
         assertEquals(Outcome.Nothing, process(capture()))
-        replyTranscript("what's the weather"); replyItem("""{"type":"none","title":""}""")
+        replyTranscript("what's the weather"); replyItems()
         assertEquals(Outcome.NotUnderstood("what's the weather"), process(capture()))
         assertTrue(store.list().isEmpty())
     }

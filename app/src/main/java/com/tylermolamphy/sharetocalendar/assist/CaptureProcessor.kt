@@ -10,19 +10,35 @@ import android.util.Log
 import java.time.Duration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 
 /** Where something was saved, so it can be undone or opened. */
+@Serializable
 sealed interface SavedRef {
+    @Serializable
+    @SerialName("event")
     data class Event(val eventId: Long) : SavedRef
+
+    @Serializable
+    @SerialName("task")
     data class Task(val projectId: String, val taskId: String) : SavedRef
 }
 
+/** [destination] is the name of the calendar or list. */
+data class SavedItem(val item: SpokenItem, val destination: String, val ref: SavedRef)
+
+/** Items from the same recording that aren't added yet. They will be retried if [reason] is null. */
+data class Unsaved(val count: Int, val reason: String?)
+
 sealed interface Outcome {
-    /** [destination] is the name of the calendar or list. */
-    data class Saved(val item: SpokenItem, val destination: String, val ref: SavedRef) : Outcome
+    /** At least one item was added just now. [unsaved] is set if others weren't. */
+    data class Saved(val items: List<SavedItem>, val unsaved: Unsaved? = null) : Outcome
     /** The recording had no words, or was already handled elsewhere. */
     data object Nothing : Outcome
     data class NotUnderstood(val transcript: String) : Outcome
@@ -59,41 +75,40 @@ class CaptureProcessor(
     private val openRouter: (key: String) -> OpenRouterClient,
     private val tickTick: (token: String) -> TickTickClient
 ) {
-    suspend fun process(captureId: String, onTranscript: (String) -> Unit = {}): Outcome = LOCK.withLock {
+    /** [onSaved] reports each item as it is added, even if the caller is cancelled before the end. */
+    suspend fun process(
+        captureId: String,
+        onTranscript: (String) -> Unit = {},
+        onSaved: (SavedItem) -> Unit = {}
+    ): Outcome = LOCK.withLock {
         val capture = store.get(captureId) ?: return Outcome.Nothing
         try {
-            run(capture, onTranscript)
-        } catch (e: ServiceException) {
-            val latest = store.get(captureId) ?: capture
-            val attempts = latest.attempts + 1
-            if (e.retryable && attempts < MAX_ATTEMPTS) {
-                store.update(latest.copy(attempts = attempts))
-                Outcome.Later
-            } else {
-                val reason = e.message.orEmpty()
-                store.update(latest.copy(attempts = attempts, blockedReason = reason))
-                Outcome.Blocked(reason)
-            }
+            run(capture, onTranscript, onSaved)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("CaptureProcessor", "Failed to process recording", e)
-            val reason = "Something went wrong with this recording."
-            store.update((store.get(captureId) ?: capture).copy(blockedReason = reason))
-            Outcome.Blocked(reason)
+            recordFailure(captureId, e.asServiceException())
         }
     }
 
-    /** Removes what was just saved. Returns false if it was already gone. */
-    suspend fun undo(ref: SavedRef): Boolean = when (ref) {
-        is SavedRef.Event -> events.delete(ref.eventId)
-        is SavedRef.Task -> {
-            tickTick(requireToken(config())).deleteTask(ref.projectId, ref.taskId)
-            true
+    /** Removes something that was just saved, even if the caller goes away in the meantime. */
+    suspend fun undo(ref: SavedRef) {
+        withContext(NonCancellable) {
+            when (ref) {
+                is SavedRef.Event -> events.delete(ref.eventId)
+                is SavedRef.Task -> tickTick(requireToken(config())).deleteTask(ref.projectId, ref.taskId)
+            }
         }
     }
 
-    private suspend fun run(initial: Capture, onTranscript: (String) -> Unit): Outcome {
+    /** Forgets a recording, so that nothing more from it is added. */
+    suspend fun discard(captureId: String) = LOCK.withLock { store.remove(captureId) }
+
+    private suspend fun run(
+        initial: Capture,
+        onTranscript: (String) -> Unit,
+        onSaved: (SavedItem) -> Unit
+    ): Outcome {
         var capture = initial
         val config = config()
         val client by lazy {
@@ -111,48 +126,118 @@ class CaptureProcessor(
         }
         onTranscript(transcript)
 
-        val item = capture.item
-            ?: IntentExtractor.extract(client, config.textModel, transcript, capture.spokenAtTime)?.also {
-                capture = capture.copy(item = it)
-                store.update(capture)
-            }
-        if (item == null) {
+        if (capture.entries == null) {
+            val items = IntentExtractor.extract(client, config.textModel, transcript, capture.spokenAtTime)
+            capture = capture.copy(entries = items.map { Entry(it) })
+            store.update(capture)
+        }
+        if (capture.entries.isNullOrEmpty()) {
             store.remove(capture.id)
             return Outcome.NotUnderstood(transcript)
         }
+        return saveEntries(capture, config, onSaved)
+    }
 
-        // Not cancellable: stopping between saving and removing the capture would add it twice
-        return withContext(NonCancellable) {
-            val saved = when (item.type) {
-                SpokenItem.Type.EVENT -> saveEvent(item, transcript)
-                SpokenItem.Type.TASK -> saveTask(item, capture, config)
+    /** Adds every entry that isn't saved yet. One that fails doesn't hold back the others. */
+    private suspend fun saveEntries(
+        capture: Capture,
+        config: VoiceConfig,
+        onSaved: (SavedItem) -> Unit
+    ): Outcome {
+        val progress = Progress(capture)
+        val saved = mutableListOf<SavedItem>()
+        var failure: ServiceException? = null
+        var tickTickDown = false
+        for (index in progress.entries.indices) {
+            val entry = progress.entries[index]
+            if (entry.ref != null) continue
+            val isTask = entry.item.type == SpokenItem.Type.TASK
+            // Don't wait for it again for every task
+            if (isTask && tickTickDown) continue
+
+            currentCoroutineContext().ensureActive()
+            try {
+                // Not cancellable: stopping between saving and noting it would add it twice
+                saved += withContext(NonCancellable) {
+                    val item = if (isTask) saveTask(index, progress, config) else saveEvent(entry.item, capture)
+                    progress.update(index) { it.copy(ref = item.ref) }
+                    onSaved(item)
+                    item
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val error = e.asServiceException()
+                if (isTask && error.retryable) tickTickDown = true
+                // One worth retrying decides what happens to the recording
+                if (failure == null || error.retryable) failure = error
             }
+        }
+
+        if (failure == null) {
             store.remove(capture.id)
-            saved
+            return if (saved.isEmpty()) Outcome.Nothing else Outcome.Saved(saved)
+        }
+        val outcome = recordFailure(capture.id, failure)
+        if (saved.isEmpty()) return outcome
+        val reason = (outcome as? Outcome.Blocked)?.reason
+        return Outcome.Saved(saved, Unsaved(progress.entries.count { it.ref == null }, reason))
+    }
+
+    /** The entries of a capture, stored again after every change. */
+    private inner class Progress(private var capture: Capture) {
+        val entries: List<Entry> get() = capture.entries.orEmpty()
+        val spokenAt = capture.spokenAtTime
+
+        fun update(index: Int, change: (Entry) -> Entry) {
+            capture = capture.copy(entries = entries.mapIndexed { i, entry -> if (i == index) change(entry) else entry })
+            store.update(capture)
         }
     }
 
-    private suspend fun saveEvent(item: SpokenItem, transcript: String): Outcome.Saved {
+    /** Notes the failed attempt and decides whether it's worth another. */
+    private fun recordFailure(captureId: String, e: ServiceException): Outcome {
+        val latest = store.get(captureId) ?: return Outcome.Nothing
+        val attempts = latest.attempts + 1
+        if (e.retryable && attempts < MAX_ATTEMPTS) {
+            store.update(latest.copy(attempts = attempts))
+            return Outcome.Later
+        }
+        val reason = e.message.orEmpty()
+        store.update(latest.copy(attempts = attempts, blockedReason = reason))
+        return Outcome.Blocked(reason)
+    }
+
+    private fun Exception.asServiceException(): ServiceException {
+        if (this is ServiceException) return this
+        Log.e("CaptureProcessor", "Failed to process recording", this)
+        return ServiceException("Something went wrong with this recording.", retryable = false, cause = this)
+    }
+
+    private suspend fun saveEvent(item: SpokenItem, capture: Capture): SavedItem {
+        // With several items the transcript is mostly about other things
+        val transcript = capture.transcript?.takeIf { capture.entries?.size == 1 }
         val description = InputValidation.truncate(
-            listOf(item.notes, transcript).filter { it.isNotBlank() }.joinToString("\n\n"),
+            listOfNotNull(item.notes, transcript).filter { it.isNotBlank() }.joinToString("\n\n"),
             InputValidation.MAX_DESCRIPTION_LENGTH
         )
         val (id, calendar) = events.save(item.toCalendarEvent(description))
-        return Outcome.Saved(item, calendar, SavedRef.Event(id))
+        return SavedItem(item, calendar, SavedRef.Event(id))
     }
 
-    private suspend fun saveTask(item: SpokenItem, capture: Capture, config: VoiceConfig): Outcome.Saved {
+    private suspend fun saveTask(index: Int, progress: Progress, config: VoiceConfig): SavedItem {
+        val entry = progress.entries[index]
         val client = tickTick(requireToken(config))
-        val task = item.toTask(capture.spokenAtTime.zone, config.tickTickProjectId)
-        val existing = if (capture.taskSubmitted) findSubmitted(client, task, capture) else null
+        val task = entry.item.toTask(progress.spokenAt.zone, config.tickTickProjectId)
+        val existing = if (entry.submitted) findSubmitted(client, task, progress) else null
         val saved = existing ?: run {
-            store.update(capture.copy(taskSubmitted = true))
+            progress.update(index) { it.copy(submitted = true) }
             client.createTask(task)
         }
         val id = saved.id
             ?: throw ServiceException("TickTick sent an unexpected reply.", retryable = true)
-        return Outcome.Saved(
-            item,
+        return SavedItem(
+            entry.item,
             config.tickTickProjectName,
             SavedRef.Task(saved.projectId ?: config.tickTickProjectId ?: "inbox", id)
         )
@@ -162,12 +247,14 @@ class CaptureProcessor(
     private suspend fun findSubmitted(
         client: TickTickClient,
         task: TickTickTask,
-        capture: Capture
+        progress: Progress
     ): TickTickTask? {
         // Allow for the phone's clock being slightly ahead of the server's
-        val earliest = capture.spokenAtTime.toInstant().minus(Duration.ofMinutes(2))
+        val earliest = progress.spokenAt.toInstant().minus(Duration.ofMinutes(2))
+        // The same thing may have been asked for twice in one recording
+        val others = progress.entries.mapNotNull { (it.ref as? SavedRef.Task)?.taskId }
         return client.getOpenTasks(task.projectId).firstOrNull {
-            it.title == task.title && it.createdAt?.isAfter(earliest) == true
+            it.title == task.title && it.id !in others && it.createdAt?.isAfter(earliest) == true
         }
     }
 

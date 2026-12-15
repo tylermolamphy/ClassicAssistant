@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -25,8 +26,12 @@ sealed interface AssistState {
     data object Starting : AssistState
     data object Listening : AssistState
     data class Thinking(val transcript: String? = null) : AssistState
-    data class Saved(val result: Outcome.Saved) : AssistState
-    data object Undoing : AssistState
+    /** What was added from the recording [captureId], and what wasn't. */
+    data class Saved(
+        val captureId: String,
+        val items: List<SavedRow>,
+        val unsaved: Unsaved? = null
+    ) : AssistState
     /** A closing message. [needsSettings] offers a way to fix it, [canRetry] to speak again. */
     data class Message(
         val title: String,
@@ -34,6 +39,11 @@ sealed interface AssistState {
         val needsSettings: Boolean = false,
         val canRetry: Boolean = false
     ) : AssistState
+}
+
+/** A saved item on the result card. */
+data class SavedRow(val saved: SavedItem, val status: Status = Status.ADDED, val error: String? = null) {
+    enum class Status { ADDED, REMOVING, REMOVED }
 }
 
 class AssistViewModel(application: Application) : AndroidViewModel(application) {
@@ -68,17 +78,56 @@ class AssistViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun undo(ref: SavedRef) {
-        job?.cancel()
-        _state.value = AssistState.Undoing
-        job = viewModelScope.launch {
-            _state.value = try {
-                processor.undo(ref)
-                AssistState.Message("Removed")
-            } catch (e: ServiceException) {
-                AssistState.Message("Couldn't undo", e.message)
+        val shown = _state.value as? AssistState.Saved ?: return
+        viewModelScope.launch { remove(shown.captureId, listOf(ref)) }
+    }
+
+    /** Removes everything that came from the recording, and stops the rest from being added. */
+    fun undoAll() {
+        val shown = _state.value as? AssistState.Saved ?: return
+        viewModelScope.launch {
+            if (shown.unsaved != null) {
+                processor.discard(shown.captureId)
+                updateSaved(shown.captureId) { it.copy(unsaved = null) }
             }
+            remove(shown.captureId, shown.items.map { it.saved.ref })
         }
     }
+
+    private suspend fun remove(captureId: String, refs: List<SavedRef>) {
+        val removing = refs.filter { ref ->
+            val shown = _state.value as? AssistState.Saved
+            shown?.captureId == captureId &&
+                shown.items.any { it.saved.ref == ref && it.status == SavedRow.Status.ADDED }
+        }
+        removing.forEach { ref -> updateRow(captureId, ref) { it.copy(status = SavedRow.Status.REMOVING, error = null) } }
+        removing.forEach { ref ->
+            val error = try {
+                processor.undo(ref)
+                null
+            } catch (e: ServiceException) {
+                e.message
+            }
+            updateRow(captureId, ref) {
+                if (error == null) it.copy(status = SavedRow.Status.REMOVED)
+                else it.copy(status = SavedRow.Status.ADDED, error = "Couldn't undo. $error")
+            }
+        }
+        _state.update { current ->
+            val allGone = current is AssistState.Saved && current.captureId == captureId &&
+                current.unsaved == null && current.items.all { it.status == SavedRow.Status.REMOVED }
+            if (allGone) AssistState.Message("Removed") else current
+        }
+    }
+
+    private fun updateRow(captureId: String, ref: SavedRef, change: (SavedRow) -> SavedRow) =
+        updateSaved(captureId) { shown ->
+            shown.copy(items = shown.items.map { if (it.saved.ref == ref) change(it) else it })
+        }
+
+    /** Does nothing if the screen has moved on, e.g. because the user is speaking again. */
+    private fun updateSaved(captureId: String, change: (AssistState.Saved) -> AssistState.Saved) =
+        _state.update { if (it is AssistState.Saved && it.captureId == captureId) change(it) else it }
 
     private suspend fun listenAndSave() {
         val app = getApplication<Application>()
@@ -108,13 +157,25 @@ class AssistViewModel(application: Application) : AndroidViewModel(application) 
         // If the app is killed while working on it, this picks it up
         CaptureWorker.enqueue(app, Duration.ofMinutes(2))
 
+        val savedSoFar = mutableListOf<SavedItem>()
         val outcome = withTimeoutOrNull(INTERACTIVE_TIMEOUT_MS) {
-            processor.process(capture.id) { _state.value = AssistState.Thinking(it) }
-        } ?: Outcome.Later
+            processor.process(
+                capture.id,
+                onTranscript = { _state.value = AssistState.Thinking(it) },
+                onSaved = { savedSoFar += it }
+            )
+        } ?: if (savedSoFar.isEmpty()) {
+            Outcome.Later
+        } else {
+            // Took too long, but part of it was added
+            val left = withContext(Dispatchers.IO) { store.get(capture.id) }?.unsaved?.size ?: 0
+            Outcome.Saved(savedSoFar.toList(), if (left > 0) Unsaved(left, reason = null) else null)
+        }
         when (outcome) {
             is Outcome.Saved -> {
-                _state.value = AssistState.Saved(outcome)
-                sounds.play(R.raw.assist_success)
+                if (outcome.unsaved != null && outcome.unsaved.reason == null) CaptureWorker.enqueue(app, RETRY_DELAY)
+                _state.value = AssistState.Saved(capture.id, outcome.items.map { SavedRow(it) }, outcome.unsaved)
+                sounds.play(if (outcome.unsaved == null) R.raw.assist_success else R.raw.assist_problem)
             }
             Outcome.Later -> {
                 CaptureWorker.enqueue(app, RETRY_DELAY)

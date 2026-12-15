@@ -3,11 +3,22 @@ package com.tylermolamphy.sharetocalendar.assist
 import java.io.File
 import java.time.ZonedDateTime
 import java.util.UUID
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+/** One thing to add from a recording, and how far that got. */
+@Serializable
+data class Entry(
+    val item: SpokenItem,
+    /** Set just before a task is sent: it may exist even if no reply was received. */
+    val submitted: Boolean = false,
+    /** Set once it has been added. */
+    val ref: SavedRef? = null
+)
+
 /**
- * A recording that hasn't been added yet, with the steps finished so far so that a retry
+ * A recording that hasn't been (completely) added yet, with the steps finished so far so that a retry
  * continues where the last attempt stopped.
  */
 @Serializable
@@ -16,13 +27,17 @@ data class Capture(
     /** When and in which zone it was spoken, so "tomorrow" stays right on a late retry. */
     val spokenAt: String,
     val transcript: String? = null,
-    val item: SpokenItem? = null,
-    /** Set just before the task is sent: it may exist even if no reply was received. */
-    val taskSubmitted: Boolean = false,
+    /** What was asked for, or null if that isn't known yet. */
+    val entries: List<Entry>? = null,
     val attempts: Int = 0,
     /** Why this needs the user before it can be retried, or null if it can be. */
-    val blockedReason: String? = null
+    val blockedReason: String? = null,
+    /** Written instead of [entries] by version 0.2.0. [CaptureStore] converts them when reading. */
+    @SerialName("item") val legacyItem: SpokenItem? = null,
+    @SerialName("taskSubmitted") val legacyTaskSubmitted: Boolean = false
 ) {
+    val unsaved: List<Entry> get() = entries.orEmpty().filter { it.ref == null }
+
     val spokenAtTime: ZonedDateTime get() = ZonedDateTime.parse(spokenAt)
 }
 
@@ -66,7 +81,13 @@ class CaptureStore(private val directory: File) {
     fun unblockAll() = list().forEach { update(it.copy(blockedReason = null, attempts = 0)) }
 
     private fun read(file: File): Capture? = runCatching {
-        FORMAT.decodeFromString(Capture.serializer(), file.readText())
+        val capture = FORMAT.decodeFromString(Capture.serializer(), file.readText())
+        if (capture.legacyItem == null) return@runCatching capture
+        capture.copy(
+            entries = listOf(Entry(capture.legacyItem, submitted = capture.legacyTaskSubmitted)),
+            legacyItem = null,
+            legacyTaskSubmitted = false
+        )
     }.getOrNull()
 
     private fun write(capture: Capture) = writeAtomically(
