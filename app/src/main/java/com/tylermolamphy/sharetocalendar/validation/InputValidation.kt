@@ -1,5 +1,6 @@
 package com.tylermolamphy.sharetocalendar.validation
 
+import java.time.Duration
 import java.time.LocalTime
 
 /**
@@ -34,6 +35,16 @@ object InputValidation {
      */
     fun sanitizeLocation(raw: String): String = raw.trim()
 
+    /**
+     * Cut [text] to at most [maxLength] chars, marking the cut with "…".
+     * Never splits a surrogate pair (emoji).
+     */
+    fun truncate(text: String, maxLength: Int): String {
+        if (text.length <= maxLength) return text
+        val cut = text.take(maxLength - 1)
+        return (if (cut.last().isHighSurrogate()) cut.dropLast(1) else cut) + "…"
+    }
+
     // ── NLP title shortening ────────────────────────────────────────────────
 
     /**
@@ -64,13 +75,31 @@ object InputValidation {
     /**
      * Returns `true` when the time range is valid:
      * - Either time is `null` (not set) → considered valid (nothing to check).
-     * - Both set → [end] must be **strictly after** [start].
+     * - Both set → [end] must be **strictly after** [start], unless the event ends on a
+     *   later day ([endDayOffset] > 0).
      *
      * Equal start/end times are considered invalid (zero-duration events are not useful).
      */
-    fun isValidTimeRange(start: LocalTime?, end: LocalTime?): Boolean {
+    fun isValidTimeRange(start: LocalTime?, end: LocalTime?, endDayOffset: Long = 0): Boolean {
         if (start == null || end == null) return true
-        return end.isAfter(start)
+        return endDayOffset > 0 || end.isAfter(start)
+    }
+
+    /**
+     * Decide which day a manually picked time range ends on. [current] is the event's
+     * offset before the edit.
+     *
+     * An end before the start is taken as "next day" only when the event already ran overnight,
+     * ends exactly at midnight, or would last at most 12 hours. Anything longer is more likely
+     * a mis-pick (e.g. 3 PM – 2 PM), so it stays on the same day and fails [isValidTimeRange].
+     */
+    fun resolveEndDayOffset(start: LocalTime?, end: LocalTime?, current: Long = 0): Long = when {
+        start == null || end == null -> 0
+        current > 1 -> current
+        !end.isBefore(start) -> 0
+        current == 1L || end == LocalTime.MIDNIGHT -> 1
+        Duration.between(start, end).plusDays(1) <= Duration.ofHours(12) -> 1
+        else -> 0
     }
 
     // ── Field-length guards (used in UI onValueChange) ──────────────────────

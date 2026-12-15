@@ -719,4 +719,116 @@ class NaturalLanguageParserTest {
         val event = NaturalLanguageParser.parse("Anniversary 5th of January", refDate)
         assertEquals(LocalDate.of(2026, 1, 5), event.startDate)
     }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Impossible dates
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private val dec2026 = LocalDate.of(2026, 12, 15)
+
+    @Test
+    fun `dates that never exist are ignored instead of throwing`() {
+        for (text in listOf("Pay rent April 31", "Meet 2/30", "Party 31st of June", "Feb 29 2027", "Call 13/45")) {
+            assertEquals(text, dec2026, NaturalLanguageParser.parse(text, dec2026).startDate)
+        }
+    }
+
+    @Test
+    fun `Feb 29 without a year resolves to the next leap year`() {
+        for (text in listOf("Party Feb 29 at 3pm", "Party 29th of February at 3pm", "Party 2/29 at 3pm")) {
+            val event = NaturalLanguageParser.parse(text, dec2026)
+            assertEquals(text, LocalDate.of(2028, 2, 29), event.startDate)
+            assertEquals(text, "Party", event.title)
+        }
+    }
+
+    @Test
+    fun `invalid date falls back to a day name in the same text`() {
+        val event = NaturalLanguageParser.parse("Dinner Friday April 31", dec2026)
+        assertEquals(LocalDate.of(2026, 12, 18), event.startDate)
+    }
+
+    @Test
+    fun `huge numbers do not throw`() {
+        val n = "9".repeat(30)
+        for (text in listOf("in $n days", "3pm for $n hours", "3pm for $n minutes", "3pm for $n.5 hours", "3pm for 1 hour $n minutes")) {
+            NaturalLanguageParser.parse(text, dec2026)
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Events that reach or pass midnight
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private fun assertTimes(text: String, start: String, end: String, endDayOffset: Long) {
+        val event = NaturalLanguageParser.parse(text, dec2026)
+        assertEquals(text, LocalTime.parse(start), event.startTime)
+        assertEquals(text, LocalTime.parse(end), event.endTime)
+        assertEquals(text, endDayOffset, event.endDayOffset)
+        assertEquals(text, dec2026.plusDays(endDayOffset), event.endDate)
+    }
+
+    @Test
+    fun `events past midnight end on a later day`() {
+        assertTimes("Drinks at 11pm", "23:00", "00:00", 1)
+        assertTimes("Drinks at 11:30pm", "23:30", "00:30", 1)
+        assertTimes("Party 9pm-1am", "21:00", "01:00", 1)
+        assertTimes("Movie at 10pm for 3 hours", "22:00", "01:00", 1)
+        assertTimes("Party at 10pm until 2am", "22:00", "02:00", 1)
+        assertTimes("Party at 10pm until 2", "22:00", "02:00", 1)
+        assertTimes("Shift 8pm - 9am", "20:00", "09:00", 1)
+        assertTimes("Hackathon at 3pm for 36 hours", "15:00", "03:00", 2)
+        assertTimes("Hackathon at 3pm for 24 hours", "15:00", "15:00", 1)
+    }
+
+    @Test
+    fun `events within one day have no day offset`() {
+        assertTimes("Call at 3pm", "15:00", "16:00", 0)
+        assertTimes("Call at 10pm for 90 minutes", "22:00", "23:30", 0)
+        assertTimes("Call at 3pm until 5", "15:00", "17:00", 0)
+        assertTimes("Work at 9am until 5", "09:00", "17:00", 0)
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Ranges: inferred meridiem and 24-hour
+    // ─────────────────────────────────────────────────────────────────────────
+
+    @Test
+    fun `range start takes the opposite meridiem when inheriting would put it after the end`() {
+        assertTimes("Shift 11-1pm", "11:00", "13:00", 0)
+        assertTimes("Shift 11-12pm", "11:00", "12:00", 0)
+        assertTimes("Shift 10-2am", "22:00", "02:00", 1)
+        assertTimes("Lunch 12-1pm", "12:00", "13:00", 0)
+        assertTimes("Standup 10-11am", "10:00", "11:00", 0)
+    }
+
+    @Test
+    fun `24-hour ranges`() {
+        assertTimes("Workshop 9:00–17:00", "09:00", "17:00", 0)
+        assertTimes("Workshop at 9:00-17:00", "09:00", "17:00", 0)
+        assertTimes("Workshop from 09:00 to 17:30", "09:00", "17:30", 0)
+        assertTimes("Shift 22:00 - 06:00", "22:00", "06:00", 1)
+        assertEquals("Workshop", NaturalLanguageParser.parse("Workshop at 9:00-17:00", dec2026).title)
+    }
+
+    @Test
+    fun `ranges ending at noon or midnight`() {
+        assertTimes("Party 8pm-midnight", "20:00", "00:00", 1)
+        assertTimes("Party at 9:30pm until midnight", "21:30", "00:00", 1)
+        assertTimes("Party from 8 to midnight", "20:00", "00:00", 1)
+        assertTimes("Brunch 11am to noon", "11:00", "12:00", 0)
+        assertTimes("Brunch 11-noon", "11:00", "12:00", 0)
+        assertEquals("Party", NaturalLanguageParser.parse("Party 8pm - Midnight", dec2026).title)
+    }
+
+    @Test
+    fun `number ranges without minutes are not times`() {
+        assertTrue(NaturalLanguageParser.parse("Read pages 9-17", dec2026).isAllDay)
+    }
+
+    @Test
+    fun `at is case-insensitive`() {
+        assertTimes("Lunch At 14:00", "14:00", "15:00", 0)
+        assertEquals("Lunch", NaturalLanguageParser.parse("Lunch AT 2PM", dec2026).title)
+    }
 }

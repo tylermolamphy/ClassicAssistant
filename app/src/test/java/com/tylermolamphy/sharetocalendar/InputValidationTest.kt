@@ -476,4 +476,46 @@ class InputValidationTest {
             InputValidation.isTitleLengthValid(snowmen))
         assertFalse(InputValidation.isTitleLengthValid("☃".repeat(InputValidation.MAX_TITLE_LENGTH + 1)))
     }
+
+    // ── Overnight ranges ────────────────────────────────────────────────────
+
+    private fun t(s: String) = LocalTime.parse(s)
+
+    @Test
+    fun `isValidTimeRange allows earlier end time on a later day`() {
+        assertTrue(InputValidation.isValidTimeRange(t("22:00"), t("01:00"), 1))
+        assertFalse(InputValidation.isValidTimeRange(t("22:00"), t("01:00"), 0))
+    }
+
+    @Test
+    fun `resolveEndDayOffset accepts plausible overnight picks only`() {
+        assertEquals(0L, InputValidation.resolveEndDayOffset(t("09:00"), t("10:00")))
+        assertEquals(1L, InputValidation.resolveEndDayOffset(t("22:00"), t("01:00")))
+        assertEquals(1L, InputValidation.resolveEndDayOffset(t("20:00"), t("08:00")))
+        assertEquals(1L, InputValidation.resolveEndDayOffset(t("09:00"), t("00:00")))
+        assertEquals(0L, InputValidation.resolveEndDayOffset(t("15:00"), t("14:00")))
+        assertEquals(0L, InputValidation.resolveEndDayOffset(t("14:00"), t("03:00")))
+        assertEquals(0L, InputValidation.resolveEndDayOffset(t("15:00"), t("15:00")))
+        assertEquals(0L, InputValidation.resolveEndDayOffset(null, t("15:00"), 1))
+    }
+
+    @Test
+    fun `resolveEndDayOffset respects an event that is already overnight`() {
+        assertEquals(1L, InputValidation.resolveEndDayOffset(t("19:00"), t("09:00"), 1))
+        assertEquals(0L, InputValidation.resolveEndDayOffset(t("19:00"), t("21:00"), 1))
+        assertEquals(2L, InputValidation.resolveEndDayOffset(t("15:00"), t("17:00"), 2))
+    }
+
+    // ── truncate ────────────────────────────────────────────────────────────
+
+    @Test
+    fun `truncate only touches text over the limit`() {
+        assertEquals("abcde", InputValidation.truncate("abcde", 5))
+        assertEquals("abcd…", InputValidation.truncate("abcdef", 5))
+    }
+
+    @Test
+    fun `truncate does not split an emoji`() {
+        assertEquals("abc…", InputValidation.truncate("abc\uD83D\uDE00def", 5))
+    }
 }
