@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ShareToCalendar"
+rootProject.name = "ClassicAssistant"
 include(":app")

@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "com.tylermolamphy.sharetocalendar"
+    namespace = "com.tylermolamphy.classicassistant"
     compileSdk = 35
 
     val versionCodeProp  = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
@@ -16,11 +16,11 @@ android {
     val keyPasswordProp  = System.getenv("KEY_PASSWORD")
 
     defaultConfig {
-        applicationId = "net.molamphy.tyler.sharetocal"
+        applicationId = "net.molamphy.tyler.classicassistant"
         minSdk = 26
         targetSdk = 35
         versionCode = versionCodeProp
-        versionName = "0.3.1"
+        versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

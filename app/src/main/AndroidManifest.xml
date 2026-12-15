@@ -19,11 +19,11 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.ShareToCalendar">
+        android:theme="@style/Theme.ClassicAssistant">
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:theme="@style/Theme.ShareToCalendar">
+            android:theme="@style/Theme.ClassicAssistant">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -40,7 +40,7 @@
             android:exported="true"
             android:launchMode="singleInstance"
             android:taskAffinity=""
-            android:theme="@style/Theme.ShareToCalendar.Assist">
+            android:theme="@style/Theme.ClassicAssistant.Assist">
             <intent-filter>
                 <action android:name="android.intent.action.ASSIST" />
                 <category android:name="android.intent.category.DEFAULT" />

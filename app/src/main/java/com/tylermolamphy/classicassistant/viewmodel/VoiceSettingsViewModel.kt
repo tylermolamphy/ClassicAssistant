@@ -1,0 +1,188 @@
+package com.tylermolamphy.classicassistant.viewmodel
+
+import android.Manifest
+import android.app.Application
+import android.app.role.RoleManager
+import android.os.Build
+import android.provider.Settings
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.tylermolamphy.classicassistant.assist.AssistGraph
+import com.tylermolamphy.classicassistant.assist.Capture
+import com.tylermolamphy.classicassistant.assist.CaptureWorker
+import com.tylermolamphy.classicassistant.assist.VoiceConfig
+import com.tylermolamphy.classicassistant.assist.hasCalendarPermission
+import com.tylermolamphy.classicassistant.assist.hasPermission
+import com.tylermolamphy.classicassistant.data.CalendarRepository
+import com.tylermolamphy.classicassistant.data.PreferencesRepository
+import com.tylermolamphy.classicassistant.network.ServiceException
+import com.tylermolamphy.classicassistant.network.TickTickProject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Things outside the app's own settings that the assistant depends on. */
+data class SetupStatus(
+    val isAssistant: Boolean = false,
+    val microphone: Boolean = false,
+    val notifications: Boolean = false,
+    /** Name of the chosen calendar, or null if none is usable. */
+    val calendar: String? = null
+)
+
+/** Progress and result of checking a key with its service. */
+sealed interface KeyCheck {
+    data object Idle : KeyCheck
+    data object Checking : KeyCheck
+    data object Works : KeyCheck
+    data class Failed(val reason: String) : KeyCheck
+}
+
+class VoiceSettingsViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val preferences = PreferencesRepository(application)
+    private val store = AssistGraph.captureStore(application)
+
+    val config: StateFlow<VoiceConfig?> = preferences.voiceConfig
+        .flowOn(Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _setup = MutableStateFlow(SetupStatus())
+    val setup: StateFlow<SetupStatus> = _setup.asStateFlow()
+
+    private val _pending = MutableStateFlow<List<Capture>>(emptyList())
+    val pending: StateFlow<List<Capture>> = _pending.asStateFlow()
+
+    private val _openRouterCheck = MutableStateFlow<KeyCheck>(KeyCheck.Idle)
+    val openRouterCheck: StateFlow<KeyCheck> = _openRouterCheck.asStateFlow()
+
+    private val _tickTickCheck = MutableStateFlow<KeyCheck>(KeyCheck.Idle)
+    val tickTickCheck: StateFlow<KeyCheck> = _tickTickCheck.asStateFlow()
+
+    private val _projects = MutableStateFlow<List<TickTickProject>>(emptyList())
+    val projects: StateFlow<List<TickTickProject>> = _projects.asStateFlow()
+
+    /** Call when the screen is shown: these can all change while the user is elsewhere. */
+    fun refresh() {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val calendar = if (app.hasCalendarPermission()) {
+                preferences.selectedCalendarId.first()
+                    ?.let { CalendarRepository(app.contentResolver).getCalendarName(it) }
+            } else {
+                null
+            }
+            _setup.value = SetupStatus(
+                isAssistant = isAssistant(),
+                microphone = app.hasPermission(Manifest.permission.RECORD_AUDIO),
+                notifications = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    app.hasPermission(Manifest.permission.POST_NOTIFICATIONS),
+                calendar = calendar
+            )
+            loadPending()
+        }
+    }
+
+    fun saveOpenRouterKey(key: String) {
+        viewModelScope.launch {
+            preferences.setOpenRouterKey(key.trim())
+            checkOpenRouter()
+        }
+    }
+
+    fun checkOpenRouter() = check(_openRouterCheck, { it.openRouterKey }) { key ->
+        AssistGraph.openRouter(key).checkKey()
+    }
+
+    fun removeOpenRouterKey() {
+        _openRouterCheck.value = KeyCheck.Idle
+        viewModelScope.launch { preferences.setOpenRouterKey(null) }
+    }
+
+    fun saveTickTickToken(token: String) {
+        viewModelScope.launch {
+            preferences.setTickTickToken(token.trim())
+            checkTickTick()
+        }
+    }
+
+    /** Also loads the lists to choose from. */
+    fun checkTickTick() = check(_tickTickCheck, { it.tickTickToken }) { token ->
+        _projects.value = AssistGraph.tickTick(token).getProjects()
+    }
+
+    fun removeTickTickToken() {
+        _tickTickCheck.value = KeyCheck.Idle
+        _projects.value = emptyList()
+        viewModelScope.launch { preferences.setTickTickToken(null) }
+    }
+
+    /** Null chooses the inbox. */
+    fun selectProject(project: TickTickProject?) {
+        viewModelScope.launch { preferences.setTickTickProject(project?.id, project?.name) }
+    }
+
+    fun saveModels(speech: String, text: String) {
+        viewModelScope.launch { preferences.setModels(speech, text) }
+    }
+
+    /** Tries everything pending again, including items that needed attention. */
+    fun retryPending() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { store.unblockAll() }
+            CaptureWorker.enqueue(getApplication())
+            loadPending()
+        }
+    }
+
+    fun discard(capture: Capture) {
+        _pending.update { list -> list.filterNot { it.id == capture.id } }
+        viewModelScope.launch(Dispatchers.IO) { store.remove(capture.id) }
+    }
+
+    private suspend fun loadPending() {
+        _pending.value = withContext(Dispatchers.IO) { store.list() }
+    }
+
+    private fun check(
+        result: MutableStateFlow<KeyCheck>,
+        key: (VoiceConfig) -> String?,
+        request: suspend (String) -> Unit
+    ) {
+        result.value = KeyCheck.Checking
+        viewModelScope.launch {
+            result.value = try {
+                val value = withContext(Dispatchers.IO) { key(preferences.voiceConfig.first()) }
+                if (value == null) {
+                    KeyCheck.Idle
+                } else {
+                    request(value)
+                    if (store.list().isNotEmpty()) retryPending()
+                    KeyCheck.Works
+                }
+            } catch (e: ServiceException) {
+                KeyCheck.Failed(e.message.orEmpty())
+            } catch (e: IllegalArgumentException) {
+                // OkHttp rejects header values with characters no real key has
+                KeyCheck.Failed("That doesn't look like a valid key.")
+            }
+        }
+    }
+
+    private fun isAssistant(): Boolean {
+        val app = getApplication<Application>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return app.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
+        }
+        return Settings.Secure.getString(app.contentResolver, "assistant").orEmpty()
+            .startsWith("${app.packageName}/")
+    }
+}
