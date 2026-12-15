@@ -4,6 +4,10 @@ highlight text in any app, tap "Share", and instantly create a calendar event.
 A built-in natural language parser extracts the date, time, duration, location,
 and title from the shared text -- no external services required.
 
+It can also be your phone's digital assistant: hold the power button, say
+"dentist Tuesday at 3" or "buy milk", and it's added to your calendar or
+TickTick. This part is optional and does use online services (see below).
+
 ⚠️ This is entirely AI generated code. It works well on my daily device, but be warned that it has not been tested beyond this, and is always subject to breaking changes. Consider yourself warned.
 
 
@@ -17,6 +21,24 @@ https://github.com/tylermolamphy/ShareToCalendar/releases
 | Settings | Adding to Event |
 |:---:|:---:|
 | ![Settings screen](https://github.com/tylermolamphy/ShareToCalendar/raw/ci-screenshots/latest/screenshot_settings.png) | ![Confirm screen](https://github.com/tylermolamphy/ShareToCalendar/raw/ci-screenshots/latest/screenshot_confirm.png) |
+
+
+## Voice Assistant
+
+Open the app and tap **Voice assistant** to set it up:
+
+1. Choose Share to Calendar as the **default assistant** and allow the microphone. If holding the power button doesn't open it, look for the power or side button in your phone's settings; some phones don't allow other assistants there.
+2. Add an [OpenRouter](https://openrouter.ai/settings/keys) API key. Usage is billed to your OpenRouter account.
+3. For tasks, add a TickTick API token (TickTick web app > Settings > Account > API Token). Tasks go to your inbox unless you pick another list.
+4. Pick a default calendar on the main screen. Choose one from your Google account if events should sync to Google Calendar.
+
+Speak after the sound. Recording stops when you pause, or when you tap. The result is shown for a few seconds with **Undo** and **Edit**. If you're offline or a service is down, the recording is kept and added later.
+
+**Privacy**
+- Recordings and transcripts are sent to OpenRouter and the companies running the models, restricted to providers that don't collect your data. Tasks are sent to TickTick.
+- A recording is deleted from the phone once it has been added, or when nothing to add was found in it.
+- API keys are stored encrypted on the phone.
+- It works while the phone is locked, so anyone holding your phone can add items and use your OpenRouter credit. Your existing events and tasks are never shown.
 
 
 ## Supported Input Formats

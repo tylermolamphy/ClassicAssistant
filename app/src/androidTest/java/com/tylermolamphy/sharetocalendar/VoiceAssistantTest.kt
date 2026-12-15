@@ -1,0 +1,263 @@
+package com.tylermolamphy.sharetocalendar
+
+import android.Manifest
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.CalendarContract
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.rule.GrantPermissionRule
+import androidx.work.WorkManager
+import com.tylermolamphy.sharetocalendar.assist.AssistActivity
+import com.tylermolamphy.sharetocalendar.assist.AssistGraph
+import com.tylermolamphy.sharetocalendar.assist.CaptureWorker
+import com.tylermolamphy.sharetocalendar.assist.MicrophoneRecorder
+import com.tylermolamphy.sharetocalendar.assist.VoiceRecorder
+import com.tylermolamphy.sharetocalendar.data.PreferencesRepository
+import com.tylermolamphy.sharetocalendar.network.defaultHttpClient
+import java.io.IOException
+import java.time.LocalDate
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Drives the assistant screen with a fake microphone and network, but the device's real calendar. */
+@RunWith(AndroidJUnit4::class)
+class VoiceAssistantTest {
+
+    @get:Rule(order = 0)
+    val permissions: GrantPermissionRule = GrantPermissionRule.grant(
+        Manifest.permission.READ_CALENDAR,
+        Manifest.permission.WRITE_CALENDAR,
+        Manifest.permission.RECORD_AUDIO
+    )
+
+    @get:Rule(order = 1)
+    val compose = createEmptyComposeRule()
+
+    private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val preferences = PreferencesRepository(context)
+    private var calendarId = -1L
+
+    @Volatile private var online = true
+    @Volatile private var item = JSONObject()
+    @Volatile private var recording: ByteArray? = byteArrayOf(1, 2, 3)
+    private val requests = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+    private val fakeServices = Interceptor { chain ->
+        val request = chain.request()
+        requests += "${request.method} ${request.url.encodedPath}"
+        if (!online) throw IOException("offline")
+        val body = when {
+            request.url.encodedPath.endsWith("/audio/transcriptions") -> """{"text":"what I said"}"""
+            request.url.encodedPath.endsWith("/chat/completions") -> JSONObject().put(
+                "choices",
+                JSONArray().put(JSONObject().put("message", JSONObject().put("content", item.toString())))
+            ).toString()
+            request.url.encodedPath.endsWith("/task") -> """{"id":"t1","projectId":"inbox1","title":"Buy milk"}"""
+            else -> "{}"
+        }
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+            .body(body.toResponseBody("application/json".toMediaType())).build()
+    }
+
+    @Before
+    fun setUp() {
+        calendarId = context.contentResolver.insert(
+            asSyncAdapter(CalendarContract.Calendars.CONTENT_URI),
+            ContentValues().apply {
+                put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, "Voice Test")
+                put(CalendarContract.Calendars.NAME, "Voice Test")
+                put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL, CalendarContract.Calendars.CAL_ACCESS_OWNER)
+                put(CalendarContract.Calendars.OWNER_ACCOUNT, ACCOUNT)
+                put(CalendarContract.Calendars.ACCOUNT_NAME, ACCOUNT)
+                put(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
+                put(CalendarContract.Calendars.VISIBLE, 1)
+                put(CalendarContract.Calendars.SYNC_EVENTS, 1)
+            }
+        )!!.lastPathSegment!!.toLong()
+        runBlocking {
+            preferences.setSelectedCalendarId(calendarId)
+            preferences.setOpenRouterKey("test-key")
+            preferences.setTickTickToken("test-token")
+        }
+        AssistGraph.httpClient = OkHttpClient.Builder().addInterceptor(fakeServices).build()
+        AssistGraph.recorderFactory = {
+            object : VoiceRecorder {
+                override suspend fun record(onLevel: (Float) -> Unit, stopRequested: () -> Boolean): ByteArray? {
+                    delay(300)
+                    return recording
+                }
+            }
+        }
+        clearPending()
+    }
+
+    @After
+    fun tearDown() {
+        clearPending()
+        AssistGraph.httpClient = defaultHttpClient()
+        AssistGraph.recorderFactory = { MicrophoneRecorder() }
+        context.contentResolver.delete(
+            asSyncAdapter(CalendarContract.Calendars.CONTENT_URI).buildUpon().appendPath("$calendarId").build(),
+            null, null
+        )
+        runBlocking {
+            preferences.setOpenRouterKey(null)
+            preferences.setTickTickToken(null)
+        }
+    }
+
+    private fun clearPending() {
+        WorkManager.getInstance(context).cancelUniqueWork(CaptureWorker.WORK_NAME).result.get()
+        AssistGraph.captureStore(context).run { list().forEach { remove(it.id) } }
+    }
+
+    private fun asSyncAdapter(uri: Uri): Uri = uri.buildUpon()
+        .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+        .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, ACCOUNT)
+        .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
+        .build()
+
+    private fun eventTitles(): List<String> = context.contentResolver.query(
+        CalendarContract.Events.CONTENT_URI,
+        arrayOf(CalendarContract.Events.TITLE),
+        "${CalendarContract.Events.CALENDAR_ID} = ? AND ${CalendarContract.Events.DELETED} = 0",
+        arrayOf("$calendarId"),
+        null
+    )!!.use { cursor -> generateSequence { if (cursor.moveToNext()) cursor.getString(0) else null }.toList() }
+
+    private fun launch(): ActivityScenario<AssistActivity> = ActivityScenario.launch(
+        Intent(Intent.ACTION_ASSIST).setClass(context, AssistActivity::class.java)
+    )
+
+    private fun waitForText(text: String) = compose.waitUntil(10_000) {
+        compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun dentist() = JSONObject(
+        mapOf("type" to "event", "title" to "Dentist", "start_date" to LocalDate.now().plusDays(1).toString(), "start_time" to "15:00")
+    )
+
+    @Test
+    fun event_isSaved_shown_andScreenCloses() {
+        item = dentist()
+        launch().use { scenario ->
+            waitForText("Event added to Voice Test")
+            compose.onNodeWithText("Dentist").assertExists()
+            assertEquals(listOf("Dentist"), eventTitles())
+            compose.waitUntil(10_000) { scenario.state == Lifecycle.State.DESTROYED }
+        }
+        assertTrue(AssistGraph.captureStore(context).list().isEmpty())
+    }
+
+    @Test
+    fun undo_removesTheEvent() {
+        item = dentist()
+        launch().use {
+            waitForText("Undo")
+            compose.onNodeWithText("Undo").performClick()
+            waitForText("Removed")
+            assertTrue(eventTitles().isEmpty())
+        }
+    }
+
+    @Test
+    fun task_goesToTickTick_andUndoDeletesIt() {
+        item = JSONObject(mapOf("type" to "task", "title" to "Buy milk"))
+        launch().use {
+            waitForText("Task added to Inbox")
+            assertTrue(requests.toString(), "POST /open/v1/task" in requests)
+            compose.onNodeWithText("Undo").performClick()
+            waitForText("Removed")
+            assertTrue(requests.toString(), "DELETE /open/v1/project/inbox1/task/t1" in requests)
+            assertTrue(eventTitles().isEmpty())
+        }
+    }
+
+    @Test
+    fun offline_recordingIsKept_andAddedLater() {
+        item = dentist()
+        online = false
+        launch().use { waitForText("Saved for later") }
+        assertEquals(1, AssistGraph.captureStore(context).list().size)
+        assertTrue(eventTitles().isEmpty())
+
+        online = true
+        CaptureWorker.enqueue(context)
+        compose.waitUntil(30_000) { eventTitles() == listOf("Dentist") }
+        compose.waitUntil(5_000) { AssistGraph.captureStore(context).list().isEmpty() }
+    }
+
+    @Test
+    fun silence_addsNothing() {
+        recording = null
+        launch().use { waitForText("Didn't hear anything") }
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun missingKey_explainsWhatToDo() {
+        runBlocking { preferences.setOpenRouterKey(null) }
+        launch().use {
+            waitForText("Add your OpenRouter key first.")
+            compose.onNodeWithText("Open settings").assertExists()
+        }
+    }
+
+    @Test
+    fun rotation_doesNotRecordOrSaveTwice() {
+        item = dentist()
+        launch().use { scenario ->
+            waitForText("Event added to Voice Test")
+            scenario.recreate()
+            waitForText("Event added to Voice Test")
+            assertEquals(listOf("Dentist"), eventTitles())
+        }
+    }
+
+    @Test
+    fun settings_saveKeyEncrypted() {
+        runBlocking { preferences.setOpenRouterKey(null) }
+        ActivityScenario.launch<MainActivity>(MainActivity.voiceSettingsIntent(context)).use {
+            waitForText("OpenRouter API key")
+            compose.onNodeWithTag("openRouterKey").performScrollTo().performTextInput("sk-or-secret")
+            compose.onNodeWithTag("openRouterKeySave").performScrollTo().performClick()
+            waitForText("It works.")
+        }
+        assertEquals("sk-or-secret", runBlocking { preferences.voiceConfig.first() }.openRouterKey)
+        val stored = context.filesDir.resolve("datastore/settings.preferences_pb").readBytes().decodeToString()
+        assertFalse("Key must not be stored in plain text", "sk-or-secret" in stored)
+    }
+
+    private companion object {
+        const val ACCOUNT = "voice@local"
+    }
+}
