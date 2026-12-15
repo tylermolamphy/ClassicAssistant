@@ -1,5 +1,5 @@
 
-ShareToCalendar is an Android app that registers as a share target so you can
+ClassicAssistant is an Android app that registers as a share target so you can
 highlight text in any app, tap "Share", and instantly create a calendar event.
 A built-in natural language parser extracts the date, time, duration, location,
 and title from the shared text -- no external services required.
@@ -13,21 +13,25 @@ TickTick. This part is optional and does use online services (see below).
 
 ## Download
 
-https://github.com/tylermolamphy/ShareToCalendar/releases
+https://github.com/tylermolamphy/ClassicAssistant/releases
+
+**Upgrading from Share to Calendar (v0.3.1 or earlier)?** Version 1.0 has a new
+name and app ID, so it installs as a separate app and your settings don't carry
+over. Set up ClassicAssistant, then uninstall Share to Calendar.
 
 
 ## Screenshots
 
 | Settings | Adding to Event |
 |:---:|:---:|
-| ![Settings screen](https://github.com/tylermolamphy/ShareToCalendar/raw/ci-screenshots/latest/screenshot_settings.png) | ![Confirm screen](https://github.com/tylermolamphy/ShareToCalendar/raw/ci-screenshots/latest/screenshot_confirm.png) |
+| ![Settings screen](https://github.com/tylermolamphy/ClassicAssistant/raw/ci-screenshots/latest/screenshot_settings.png) | ![Confirm screen](https://github.com/tylermolamphy/ClassicAssistant/raw/ci-screenshots/latest/screenshot_confirm.png) |
 
 
 ## Voice Assistant
 
 Open the app and tap **Voice assistant** to set it up:
 
-1. Choose Share to Calendar as the **default assistant** and allow the microphone. If holding the power button doesn't open it, look for the power or side button in your phone's settings; some phones don't allow other assistants there.
+1. Choose ClassicAssistant as the **default assistant** and allow the microphone. If holding the power button doesn't open it, look for the power or side button in your phone's settings; some phones don't allow other assistants there.
 2. Add an [OpenRouter](https://openrouter.ai/settings/keys) API key. Usage is billed to your OpenRouter account.
 3. For tasks, add a TickTick API token (TickTick web app > Settings > Account > API Token). Tasks go to your inbox unless you pick another list.
 4. Pick a default calendar on the main screen. Choose one from your Google account if events should sync to Google Calendar.

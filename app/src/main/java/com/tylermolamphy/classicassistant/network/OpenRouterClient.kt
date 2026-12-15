@@ -1,0 +1,113 @@
+package com.tylermolamphy.classicassistant.network
+
+import java.util.Base64
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+
+/** Speech-to-text and structured text generation through OpenRouter. */
+class OpenRouterClient(
+    private val http: OkHttpClient,
+    private val apiKey: String,
+    private val baseUrl: String = "https://openrouter.ai/api/v1"
+) {
+    /** Returns the transcript of [wav], which is blank if no words were recognised. */
+    suspend fun transcribe(wav: ByteArray, model: String): String {
+        val reply = post("audio/transcriptions", buildJsonObject {
+            put("model", model)
+            putJsonObject("input_audio") {
+                put("data", Base64.getEncoder().encodeToString(wav))
+                put("format", "wav")
+            }
+            putPrivacy()
+        })
+        return (reply["text"] as? JsonPrimitive)?.contentOrNull?.trim() ?: throw unexpectedReply()
+    }
+
+    /** Asks [model] for a JSON object matching [schema] and returns its text. */
+    suspend fun completeJson(
+        model: String,
+        system: String,
+        user: String,
+        schemaName: String,
+        schema: JsonObject
+    ): String {
+        val reply = post("chat/completions", buildJsonObject {
+            put("model", model)
+            putJsonArray("messages") {
+                addJsonObject { put("role", "system"); put("content", system) }
+                addJsonObject { put("role", "user"); put("content", user) }
+            }
+            put("max_tokens", MAX_REPLY_TOKENS)
+            putJsonObject("response_format") {
+                put("type", "json_schema")
+                putJsonObject("json_schema") {
+                    put("name", schemaName)
+                    put("strict", true)
+                    put("schema", schema)
+                }
+            }
+            putPrivacy()
+        })
+        return runCatching {
+            reply.getValue("choices").jsonArray.first().jsonObject
+                .getValue("message").jsonObject
+                .getValue("content").jsonPrimitive.content
+        }.getOrElse { throw unexpectedReply(it) }
+    }
+
+    /** Throws [ServiceException] if the key doesn't work. */
+    suspend fun checkKey() {
+        http.send(SERVICE, request("key").get().build())
+    }
+
+    private suspend fun post(path: String, body: JsonObject): JsonObject {
+        val text = http.send(
+            SERVICE, request(path).post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
+        )
+        val reply = try {
+            ServiceJson.parseToJsonElement(text).jsonObject
+        } catch (e: SerializationException) {
+            throw unexpectedReply(e)
+        } catch (e: IllegalArgumentException) {
+            throw unexpectedReply(e)
+        }
+        // Provider failures can arrive as an error object with HTTP status 200
+        (reply["error"] as? JsonObject)?.let { error ->
+            throw httpError(SERVICE, (error["code"] as? JsonPrimitive)?.intOrNull ?: 500)
+        }
+        return reply
+    }
+
+    private fun request(path: String) = Request.Builder()
+        .url("$baseUrl/$path")
+        .header("Authorization", "Bearer $apiKey")
+        .header("X-Title", "ClassicAssistant")
+
+    /** Only use providers that don't keep or train on the user's data. */
+    private fun kotlinx.serialization.json.JsonObjectBuilder.putPrivacy() {
+        putJsonObject("provider") { put("data_collection", "deny") }
+    }
+
+    private fun unexpectedReply(cause: Throwable? = null) =
+        ServiceException("$SERVICE sent an unexpected reply.", retryable = true, cause = cause)
+
+    private companion object {
+        const val SERVICE = "OpenRouter"
+        /** Room for far more items than fit in one recording, so a list is never cut off. */
+        const val MAX_REPLY_TOKENS = 4000
+    }
+}
