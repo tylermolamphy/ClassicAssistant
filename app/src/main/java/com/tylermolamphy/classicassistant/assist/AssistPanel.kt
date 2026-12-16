@@ -106,6 +106,7 @@ fun AssistPanel(
     onUndo: (SavedRef) -> Unit,
     onUndoAll: () -> Unit,
     onEdit: (SavedRef) -> Unit,
+    onAddToCalendar: (Rejected) -> Unit,
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
     onClose: () -> Unit,
@@ -184,7 +185,7 @@ fun AssistPanel(
                             }
                             is AssistState.Thinking -> ThinkingContent(current)
                             is AssistState.Saved -> SavedContent(
-                                current, keepOpen, onUndo, onUndoAll, onEdit, onOpenSettings, onClose
+                                current, keepOpen, onUndo, onUndoAll, onEdit, onAddToCalendar, onRetry, onOpenSettings, onClose
                             )
                             is AssistState.Message -> {
                                 Title(current.title)
@@ -213,7 +214,7 @@ private fun AutoClose(state: AssistState, keepOpen: Boolean, onClose: () -> Unit
             keepOpen -> null
             state is AssistState.Saved -> when {
                 state.items.any { it.status == SavedRow.Status.REMOVING } -> null
-                state.unsaved?.reason != null -> ACTION_VISIBLE_MS
+                state.unsaved?.reason != null || state.rejected.isNotEmpty() -> ACTION_VISIBLE_MS
                 else -> SAVED_VISIBLE_MS + (state.items.size - 1) * EXTRA_ITEM_VISIBLE_MS
             }
             state is AssistState.Message ->
@@ -238,21 +239,28 @@ private fun SavedContent(
     onUndo: (SavedRef) -> Unit,
     onUndoAll: () -> Unit,
     onEdit: (SavedRef) -> Unit,
+    onAddToCalendar: (Rejected) -> Unit,
+    onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
     onClose: () -> Unit
 ) {
     val single = state.items.singleOrNull()
-    Text(
-        text = savedHeading(state.items),
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
-        textAlign = TextAlign.Center
-    )
+    if (state.items.isNotEmpty()) {
+        Text(
+            text = savedHeading(state.items),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            textAlign = TextAlign.Center
+        )
+    }
     if (single != null) {
-        Title(single.saved.item.title)
-        single.details(showDestination = false)?.let { Detail(it) }
+        val details = single.details(showDestination = false)
+        val title = single.saved.item.title
+        // The heading already says that it's a timer or an alarm
+        Title(title.ifBlank { details.orEmpty() })
+        if (title.isNotBlank()) details?.let { Detail(it) }
         single.error?.let { ErrorText(it) }
-    } else {
+    } else if (state.items.isNotEmpty()) {
         // The list scrolls so the buttons below it always stay reachable
         Column(
             modifier = Modifier
@@ -274,24 +282,53 @@ private fun SavedContent(
             else "$what kept, but not added yet. ${unsaved.reason}"
         )
     }
-    val canUndo = state.items.any { it.status == SavedRow.Status.ADDED }
+    state.rejected.forEach { RejectedItem(it, onAddToCalendar) }
+    val undoable = state.items.filter { it.saved.ref !is SavedRef.Clock }
+    val canUndo = undoable.any { it.status == SavedRow.Status.ADDED }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-        if (single != null) {
+        if (single != null && single.saved.ref is SavedRef.Clock) {
+            TextButton(onClick = { onEdit(single.saved.ref) }) { Text("Open Clock") }
+        } else if (single != null) {
             TextButton(
                 onClick = { onUndo(single.saved.ref) },
                 enabled = canUndo
             ) { Text(single.undoLabel()) }
             TextButton(onClick = { onEdit(single.saved.ref) }, enabled = canUndo) { Text("Edit") }
         }
-        if (single == null || state.unsaved != null) {
+        if (single == null && undoable.isNotEmpty() || state.unsaved != null) {
             TextButton(onClick = onUndoAll, enabled = canUndo || state.unsaved != null) { Text("Undo all") }
         }
         if (state.unsaved?.reason != null) {
             TextButton(onClick = onOpenSettings) { Text("Open settings") }
         }
+        if (state.items.isEmpty() && state.rejected.isNotEmpty()) {
+            TextButton(onClick = onRetry) { Text("Try again") }
+        }
         if (keepOpen) TextButton(onClick = onClose) { Text("Done") }
     }
 }
+
+/** A timer or alarm that couldn't be set, and why. */
+@Composable
+private fun RejectedItem(rejected: Rejected, onAddToCalendar: (Rejected) -> Unit) {
+    val item = rejected.item
+    val time = item.describeWhen(DateFormat.is24HourFormat(LocalContext.current))
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = item.notSetTitle(),
+            style = MaterialTheme.typography.titleLarge,
+            textAlign = TextAlign.Center
+        )
+        listOfNotNull(item.title.ifBlank { null }, time).joinToString(" · ").ifEmpty { null }?.let { Detail(it) }
+        ErrorText(rejected.reason, TextAlign.Center)
+        val canBeEvent = item.type == SpokenItem.Type.ALARM && item.repeatDays.isEmpty() &&
+            item.date != null && item.startTime != null
+        if (canBeEvent) TextButton(onClick = { onAddToCalendar(rejected) }) { Text("Add to calendar") }
+    }
+}
+
+internal fun SpokenItem.notSetTitle(): String =
+    if (type == SpokenItem.Type.TIMER) "Timer not started" else "Alarm not set"
 
 @Composable
 private fun SavedItemRow(
@@ -300,7 +337,8 @@ private fun SavedItemRow(
     onUndo: (SavedRef) -> Unit,
     onEdit: (SavedRef) -> Unit
 ) {
-    val item = row.saved.item
+    val title = row.saved.item.run { title.ifBlank { if (type == SpokenItem.Type.TIMER) "Timer" else "Alarm" } }
+    val isClock = row.saved.ref is SavedRef.Clock
     val canUndo = row.status == SavedRow.Status.ADDED
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -308,7 +346,7 @@ private fun SavedItemRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = item.title,
+                text = title,
                 style = MaterialTheme.typography.titleMedium,
                 textDecoration = if (row.status == SavedRow.Status.REMOVED) TextDecoration.LineThrough else null,
                 maxLines = 2,
@@ -323,26 +361,31 @@ private fun SavedItemRow(
             }
             row.error?.let { ErrorText(it) }
         }
-        TextButton(
-            onClick = { onUndo(row.saved.ref) },
-            enabled = canUndo,
-            modifier = Modifier.semantics { contentDescription = "${row.undoLabel()} ${item.title}" }
-        ) { Text(row.undoLabel()) }
+        if (!isClock) {
+            TextButton(
+                onClick = { onUndo(row.saved.ref) },
+                enabled = canUndo,
+                modifier = Modifier.semantics { contentDescription = "${row.undoLabel()} $title" }
+            ) { Text(row.undoLabel()) }
+        }
         if (canUndo) {
+            val label = if (isClock) "Open Clock" else "Edit"
             TextButton(
                 onClick = { onEdit(row.saved.ref) },
-                modifier = Modifier.semantics { contentDescription = "Edit ${item.title}" }
-            ) { Text("Edit") }
+                modifier = Modifier.semantics { contentDescription = if (isClock) "$label for $title" else "$label $title" }
+            ) { Text(label) }
         }
     }
 }
 
 private fun savedHeading(items: List<SavedRow>): String {
-    val types = items.map { it.saved.item.type }.distinct()
-    val noun = when (types.singleOrNull()) {
+    val type = items.map { it.saved.item.type }.distinct().singleOrNull()
+    if (type == SpokenItem.Type.TIMER) return if (items.size == 1) "Timer started" else "${items.size} timers started"
+    if (type == SpokenItem.Type.ALARM) return if (items.size == 1) "Alarm set" else "${items.size} alarms set"
+    val noun = when (type) {
         SpokenItem.Type.EVENT -> "event"
         SpokenItem.Type.TASK -> "task"
-        null -> "item"
+        else -> "item"
     }
     val what = if (items.size == 1) noun.replaceFirstChar(Char::uppercase) else "${items.size} ${noun}s"
     val destination = items.map { it.saved.destination }.distinct().singleOrNull()
@@ -367,10 +410,11 @@ private fun SavedRow.details(showDestination: Boolean): String? {
 }
 
 @Composable
-private fun ErrorText(text: String) = Text(
+private fun ErrorText(text: String, textAlign: TextAlign = TextAlign.Start) = Text(
     text = text,
     style = MaterialTheme.typography.bodySmall,
-    color = MaterialTheme.colorScheme.error
+    color = MaterialTheme.colorScheme.error,
+    textAlign = textAlign
 )
 
 @Composable

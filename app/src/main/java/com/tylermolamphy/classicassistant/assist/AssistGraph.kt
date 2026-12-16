@@ -24,6 +24,9 @@ object AssistGraph {
     @VisibleForTesting
     var recorderFactory: (Context) -> VoiceRecorder = ::MicrophoneRecorder
 
+    @VisibleForTesting
+    var clockFactory: (Context) -> ClockApp = ::DeviceClock
+
     @Volatile
     private var store: CaptureStore? = null
 
@@ -35,7 +38,8 @@ object AssistGraph {
 
     fun tickTick(token: String) = TickTickClient(httpClient, token)
 
-    fun processor(context: Context): CaptureProcessor {
+    /** [onScreen] is whether the assistant is open, which setting timers and alarms needs. */
+    fun processor(context: Context, onScreen: Boolean = false): CaptureProcessor {
         val app = context.applicationContext
         val preferences = PreferencesRepository(app)
         return CaptureProcessor(
@@ -43,7 +47,8 @@ object AssistGraph {
             events = DeviceCalendar(app, preferences),
             config = { preferences.voiceConfig.first() },
             openRouter = ::openRouter,
-            tickTick = ::tickTick
+            tickTick = ::tickTick,
+            clock = if (onScreen) clockFactory(app) else null
         )
     }
 }

@@ -97,6 +97,17 @@ class CalendarRepository(private val contentResolver: ContentResolver) {
         }
 
         val uri = contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
-        uri?.lastPathSegment?.toLongOrNull()
+        val eventId = uri?.lastPathSegment?.toLongOrNull()
+        if (eventId != null && event.reminderMinutes != null) {
+            contentResolver.insert(
+                CalendarContract.Reminders.CONTENT_URI,
+                ContentValues().apply {
+                    put(CalendarContract.Reminders.EVENT_ID, eventId)
+                    put(CalendarContract.Reminders.MINUTES, event.reminderMinutes)
+                    put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
+                }
+            )
+        }
+        eventId
     }
 }

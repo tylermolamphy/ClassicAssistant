@@ -33,7 +33,10 @@ class CaptureWorker(context: Context, parameters: WorkerParameters) :
             .forEach { capture ->
                 when (val outcome = processor.process(capture.id)) {
                     is Outcome.Saved -> {
-                        notifySaved(capture.id, outcome.items)
+                        if (outcome.items.isNotEmpty()) notifySaved(capture.id, outcome.items)
+                        outcome.rejected.forEachIndexed { index, rejected ->
+                            notify("${capture.id}-rejected$index", rejected.item.notSetTitle(), rejected.reason)
+                        }
                         outcome.unsaved?.let { unsaved ->
                             if (unsaved.reason == null) retry = true
                             else notify("${capture.id}-unsaved", "A recording needs your attention", unsaved.reason)

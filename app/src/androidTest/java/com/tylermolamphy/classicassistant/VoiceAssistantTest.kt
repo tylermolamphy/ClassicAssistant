@@ -30,12 +30,16 @@ import androidx.work.WorkManager
 import com.tylermolamphy.classicassistant.assist.AssistActivity
 import com.tylermolamphy.classicassistant.assist.AssistGraph
 import com.tylermolamphy.classicassistant.assist.CaptureWorker
+import com.tylermolamphy.classicassistant.assist.ClockApp
+import com.tylermolamphy.classicassistant.assist.DeviceClock
 import com.tylermolamphy.classicassistant.assist.MicrophoneRecorder
 import com.tylermolamphy.classicassistant.assist.VoiceRecorder
 import com.tylermolamphy.classicassistant.data.PreferencesRepository
 import com.tylermolamphy.classicassistant.network.defaultHttpClient
 import java.io.IOException
+import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalTime
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.delay
@@ -80,6 +84,7 @@ class VoiceAssistantTest {
     @Volatile private var online = true
     @Volatile private var items = listOf<JSONObject>()
     @Volatile private var tickTickUp = true
+    private val clockCalls = java.util.Collections.synchronizedList(mutableListOf<String>())
     /** Held closed to keep the recording from being sent, or its transcript from arriving. */
     @Volatile private var sendGate = CountDownLatch(0)
     @Volatile private var replyGate = CountDownLatch(0)
@@ -139,6 +144,14 @@ class VoiceAssistantTest {
                 }
             }
         }
+        AssistGraph.clockFactory = {
+            object : ClockApp {
+                override suspend fun startTimer(seconds: Int, label: String) { clockCalls += "timer $seconds" }
+                override suspend fun setAlarm(time: LocalTime, repeatDays: Set<DayOfWeek>, label: String) {
+                    clockCalls += "alarm $time"
+                }
+            }
+        }
         clearPending()
     }
 
@@ -147,6 +160,7 @@ class VoiceAssistantTest {
         clearPending()
         AssistGraph.httpClient = defaultHttpClient()
         AssistGraph.recorderFactory = ::MicrophoneRecorder
+        AssistGraph.clockFactory = ::DeviceClock
         context.contentResolver.delete(
             asSyncAdapter(CalendarContract.Calendars.CONTENT_URI).buildUpon().appendPath("$calendarId").build(),
             null, null
@@ -237,6 +251,52 @@ class VoiceAssistantTest {
             scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
             compose.waitUntil(5_000) { scenario.state == Lifecycle.State.DESTROYED }
         }
+    }
+
+    private fun timer(duration: String) = JSONObject(mapOf("type" to "timer", "title" to "", "duration" to duration))
+
+    @Test
+    fun timer_isStarted_andCantBeUndone() {
+        items = listOf(timer("00:10:00"))
+        launch().use {
+            waitForText("Timer started")
+            compose.onNodeWithText("10 minutes").assertExists()
+            compose.onNodeWithText("Open Clock").assertExists()
+            compose.onNodeWithText("Undo").assertDoesNotExist()
+            compose.onNodeWithText("Undo all").assertDoesNotExist()
+        }
+        assertEquals(listOf("timer 600"), clockCalls.toList())
+    }
+
+    @Test
+    fun undoAll_leavesTheTimerAlone() {
+        items = listOf(timer("00:10:00"), dentist())
+        launch().use {
+            waitForText("2 items added")
+            compose.onNodeWithContentDescription("Open Clock for Timer").assertExists()
+            compose.onNodeWithText("Undo all").performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithContentDescription("Removed Dentist").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("10 minutes", substring = true).assertExists()
+        }
+        assertTrue(eventTitles().isEmpty())
+    }
+
+    @Test
+    fun alarmTooFarAhead_canGoToTheCalendar() {
+        val day = LocalDate.now().plusDays(3).toString()
+        items = listOf(JSONObject(mapOf("type" to "alarm", "title" to "", "start_date" to day, "start_time" to "07:00")))
+        launch().use {
+            waitForText("Alarm not set")
+            assertTrue(clockCalls.isEmpty())
+            compose.onNodeWithText("Add to calendar").performClick()
+            waitForText("Event added to Voice Test")
+            assertEquals(listOf("Alarm"), eventTitles())
+            compose.onNodeWithText("Undo").performClick()
+            waitForText("Removed")
+        }
+        assertTrue(eventTitles().isEmpty())
     }
 
     @Test
