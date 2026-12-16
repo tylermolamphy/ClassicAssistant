@@ -93,7 +93,8 @@ private const val ACTION_VISIBLE_MS = 8_000L
 
 /**
  * The assistant's bottom panel, which slides in, and out again once [visible] is false, followed
- * by [onHidden]. What's behind it isn't dimmed, but can't be touched: tapping there closes the panel.
+ * by [onHidden]. What's behind it isn't dimmed. Touches there do nothing: the window takes them, so a
+ * stray tap can't lose a recording or reach another app.
  */
 @Composable
 fun AssistPanel(
@@ -132,8 +133,7 @@ fun AssistPanel(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .testTag("assistScreen")
-            .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClose),
+            .testTag("assistScreen"),
         contentAlignment = Alignment.BottomCenter
     ) {
         AnimatedVisibility(
@@ -156,7 +156,6 @@ fun AssistPanel(
                             keepOpen = true
                         }
                     }
-                    // Taps on the panel itself must not close it
                     .clickable(remember { MutableInteractionSource() }, indication = null) {
                         if (state is AssistState.Listening) onFinishSpeaking()
                     }

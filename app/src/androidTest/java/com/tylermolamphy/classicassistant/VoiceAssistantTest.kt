@@ -224,22 +224,19 @@ class VoiceAssistantTest {
     }
 
     @Test
-    fun tappingOutside_closesThePanel() = closesAfter {
-        compose.onNodeWithTag("assistScreen").performTouchInput { click(Offset(centerX, height * 0.1f)) }
-    }
-
-    @Test
-    fun goingBack_closesThePanel() = closesAfter { scenario ->
-        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-    }
-
-    private fun closesAfter(action: (ActivityScenario<AssistActivity>) -> Unit) {
+    fun onlyGoingBack_closesThePanel() {
         recording = null
         launch().use { scenario ->
             waitForText("Didn't hear anything")
             // Touching the panel stops it from closing by itself
             compose.onNodeWithText("Didn't hear anything").performClick()
-            action(scenario)
+            compose.onNodeWithTag("assistScreen").performTouchInput { click(Offset(centerX, height * 0.1f)) }
+            compose.mainClock.advanceTimeBy(1_000)
+            Thread.sleep(1_000)
+            assertEquals(Lifecycle.State.RESUMED, scenario.state)
+            compose.onNodeWithText("Didn't hear anything").assertIsDisplayed()
+
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
             compose.waitUntil(5_000) { scenario.state == Lifecycle.State.DESTROYED }
         }
     }
