@@ -12,7 +12,11 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import com.tylermolamphy.classicassistant.data.CalendarRepository
+import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -31,15 +35,21 @@ class DefaultCalendarTest {
     val composeTestRule = createEmptyComposeRule()
 
     private var testCalendarId: Long = -1
+    private var readOnlyCalendarId: Long = -1
 
     @Before
-    fun seedCalendar() {
+    fun seedCalendars() {
+        testCalendarId = seedCalendar("CI Test Calendar", CalendarContract.Calendars.CAL_ACCESS_OWNER)
+        readOnlyCalendarId = seedCalendar("CI Holidays", CalendarContract.Calendars.CAL_ACCESS_READ)
+    }
+
+    private fun seedCalendar(name: String, accessLevel: Int): Long {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val values = ContentValues().apply {
-            put(CalendarContract.Calendars.NAME, "CI Test Calendar")
-            put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, "CI Test Calendar")
+            put(CalendarContract.Calendars.NAME, name)
+            put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, name)
             put(CalendarContract.Calendars.CALENDAR_COLOR, 0xFF1A73E8.toInt())
-            put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL, CalendarContract.Calendars.CAL_ACCESS_OWNER)
+            put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL, accessLevel)
             put(CalendarContract.Calendars.OWNER_ACCOUNT, "test@local")
             put(CalendarContract.Calendars.ACCOUNT_NAME, "test@local")
             put(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
@@ -54,16 +64,16 @@ class DefaultCalendarTest {
                 .build(),
             values
         )
-        testCalendarId = uri?.lastPathSegment?.toLong() ?: -1
+        return uri?.lastPathSegment?.toLong() ?: -1
     }
 
     @After
-    fun removeCalendar() {
-        if (testCalendarId > 0) {
+    fun removeCalendars() {
+        for (id in listOf(testCalendarId, readOnlyCalendarId).filter { it > 0 }) {
             val context = InstrumentationRegistry.getInstrumentation().targetContext
             context.contentResolver.delete(
                 CalendarContract.Calendars.CONTENT_URI.buildUpon()
-                    .appendPath(testCalendarId.toString())
+                    .appendPath(id.toString())
                     .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
                     .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, "test@local")
                     .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
@@ -87,6 +97,22 @@ class DefaultCalendarTest {
 
             // Our seeded calendar should be visible
             composeTestRule.onNodeWithText("CI Test Calendar").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun readOnlyCalendars_cantBeChosenOrUsed() {
+        ActivityScenario.launch(MainActivity::class.java).use {
+            composeTestRule.waitUntil(5000) {
+                composeTestRule.onAllNodesWithText("CI Test Calendar").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithText("CI Holidays").assertDoesNotExist()
+        }
+        val calendars = CalendarRepository(InstrumentationRegistry.getInstrumentation().targetContext.contentResolver)
+        runBlocking {
+            assertTrue(calendars.canAddTo(testCalendarId))
+            // May have been chosen with an earlier version
+            assertFalse(calendars.canAddTo(readOnlyCalendarId))
         }
     }
 

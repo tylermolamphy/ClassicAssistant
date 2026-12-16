@@ -97,13 +97,13 @@ class EventConfirmationViewModel(application: Application) : AndroidViewModel(ap
             return
         }
 
-        // The stored calendar may have been removed from the device since it was chosen
+        // The stored calendar may have been removed or become read-only since it was chosen
         val calendarId = preferencesRepository.selectedCalendarId.first()
-            ?.takeIf { calendarRepository.calendarExists(it) }
+            ?.takeIf { calendarRepository.canAddTo(it) }
         if (calendarId == null) {
             val calendars = calendarRepository.getCalendars()
             _saveResult.value = if (calendars.isEmpty()) {
-                SaveResult.Error("No calendars found on this device.")
+                SaveResult.Error("No calendars to add events to on this device.")
             } else {
                 SaveResult.NeedsCalendar(calendars)
             }

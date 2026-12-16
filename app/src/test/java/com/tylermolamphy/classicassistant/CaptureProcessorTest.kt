@@ -7,6 +7,7 @@ import com.tylermolamphy.classicassistant.assist.ClockApp
 import com.tylermolamphy.classicassistant.assist.EventStore
 import com.tylermolamphy.classicassistant.assist.Outcome
 import com.tylermolamphy.classicassistant.assist.SavedRef
+import com.tylermolamphy.classicassistant.assist.SpokenItem
 import com.tylermolamphy.classicassistant.assist.Unsaved
 import com.tylermolamphy.classicassistant.assist.VoiceConfig
 import com.tylermolamphy.classicassistant.model.CalendarEvent
@@ -67,7 +68,11 @@ class CaptureProcessorTest {
                     id > afterId && id !in except && it.title == event.title &&
                         it.startDate == event.startDate && it.startTime == event.startTime
                 }?.let { it.first to "Home" }
-        override suspend fun delete(eventId: Long) = true
+        var deleteError: Exception? = null
+        override suspend fun delete(eventId: Long): Boolean {
+            deleteError?.let { throw it }
+            return true
+        }
     }
 
     @Before
@@ -205,6 +210,40 @@ class CaptureProcessorTest {
         reply("""{"tasks":[{"id":"$old","projectId":"inbox1","title":"Buy milk"}]}""")
         reply("""{"id":"new","projectId":"inbox1","title":"Buy milk"}""")
         assertEquals(SavedRef.Task("inbox1", "new"), process(capture).saved.single().ref)
+    }
+
+    @Test
+    fun `a retired model is named, and the recording is kept until it's changed`() {
+        val replies = listOf(
+            404 to """{"error":{"message":"No endpoints found for old/model.","code":404}}""",
+            400 to """{"error":{"message":"old/model is not a valid model ID","code":400}}""",
+            200 to """{"error":{"message":"No endpoints found for old/model.","code":404}}"""
+        )
+        for ((code, body) in replies) {
+            val capture = capture()
+            reply(body, code)
+            val reason = (process(capture) as Outcome.Blocked).reason
+            assertTrue(reason, config.speechModel in reason && "Settings" in reason)
+            assertEquals(reason, store.get(capture.id)!!.blockedReason)
+        }
+        reply("""{"error":{"message":"Audio is too short","code":400}}""", 400)
+        assertEquals("OpenRouter refused the request (error 400).", (process(capture()) as Outcome.Blocked).reason)
+    }
+
+    @Test
+    fun `calendar errors while undoing or adding an alarm are explained instead of crashing`() {
+        events.deleteError = SecurityException("no permission")
+        val undo = assertThrows(ServiceException::class.java) {
+            runBlocking { processor().undo(SavedRef.Event(1)) }
+        }
+        assertEquals("It couldn't be removed.", undo.message)
+
+        events.afterSave = { throw IllegalStateException("provider died") }
+        val alarm = SpokenItem(SpokenItem.Type.ALARM, "", "2026-12-20", "07:00")
+        val add = assertThrows(ServiceException::class.java) {
+            runBlocking { processor().saveAlarmAsEvent(alarm) }
+        }
+        assertEquals("It couldn't be added to the calendar.", add.message)
     }
 
     /** Errors aren't caught, so the recording stays as it would if the app were killed. */

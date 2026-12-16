@@ -90,9 +90,12 @@ private class DeviceCalendar(
 
     private fun requirePermission() {
         if (!context.hasCalendarPermission()) {
-            throw ServiceException("Allow calendar access in Settings to save events.", retryable = false)
+            throw ServiceException("Allow calendar access in Settings first.", retryable = false)
         }
     }
 
-    override suspend fun delete(eventId: Long): Boolean = calendars.deleteEvent(eventId)
+    override suspend fun delete(eventId: Long): Boolean {
+        requirePermission()
+        return calendars.deleteEvent(eventId)
+    }
 }

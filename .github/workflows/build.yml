@@ -205,33 +205,25 @@ jobs:
               });
             }
 
-      - name: Generate version tag
+      - name: Upload signed release APK
         if: github.event_name == 'push'
-        id: version
-        run: |
-          VERSION=$(grep 'versionName' app/build.gradle.kts | head -1 | sed 's/.*"\(.*\)".*/\1/')
-          BUILD_NUM=${{ github.run_number }}
-          TAG="v${VERSION}-build.${BUILD_NUM}"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-
-      - name: Create GitHub Release
-        if: github.event_name == 'push'
-        uses: softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b # v2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: "Build ${{ steps.version.outputs.tag }}"
-          body: |
-            Automated build from commit ${{ github.sha }}
-            Branch: ${{ github.ref_name }}
-          files: app/build/outputs/apk/release/app-release.apk
-          generate_release_notes: true
+          name: release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 7
 
   emulator:
     runs-on: ubuntu-latest
     needs: build
     if: github.event_name == 'pull_request' || github.event_name == 'push'
-    timeout-minutes: 30
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Screenshots and the PR comment come from 31
+        api-level: ['31', '36']
 
     steps:
       - name: Checkout code
@@ -357,6 +349,9 @@ jobs:
           adb exec-out screencap -p > screenshot_confirm.png
           echo "Confirm screenshot captured ($(wc -c < screenshot_confirm.png) bytes)"
 
+          # Everything above ran the debug build. What people install is the minified release build.
+          bash .github/scripts/smoke-test-release.sh || EXIT=1
+
           # Fail the step if any test run failed (after screenshots are captured)
           exit $EXIT
           EMUSCRIPT
@@ -365,7 +360,8 @@ jobs:
       - name: Run emulator tests & capture screenshot
         uses: reactivecircus/android-emulator-runner@b530d96654c385303d652368551fb075bc2f0b6b # v2
         with:
-          api-level: 31
+          api-level: ${{ matrix.api-level }}
+          ram-size: 4096M
           arch: x86_64
           target: google_apis
           force-avd-creation: false
@@ -384,12 +380,12 @@ jobs:
         if: "!cancelled()"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: emulator-screenshots
+          name: emulator-screenshots-${{ matrix.api-level }}
           path: screenshot_*.png
           retention-days: 7
 
       - name: Push screenshots to ci-screenshots branch
-        if: "!cancelled() && github.event_name == 'pull_request' && hashFiles('screenshot_settings.png') != ''"
+        if: "!cancelled() && matrix.api-level == '31' && github.event_name == 'pull_request' && hashFiles('screenshot_settings.png') != ''"
         run: |
           PR_NUM=${{ github.event.pull_request.number }}
           PR_DIR="pr-${PR_NUM}"
@@ -417,7 +413,7 @@ jobs:
           fi
 
       - name: Update latest screenshots for README
-        if: always() && github.event_name == 'push' && hashFiles('screenshot_settings.png') != ''
+        if: always() && matrix.api-level == '31' && github.event_name == 'push' && hashFiles('screenshot_settings.png') != ''
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -438,7 +434,7 @@ jobs:
           fi
 
       - name: Update PR comment with screenshot & UI test results
-        if: "!cancelled() && github.event_name == 'pull_request'"
+        if: "!cancelled() && matrix.api-level == '31' && github.event_name == 'pull_request'"
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
@@ -462,7 +458,7 @@ jobs:
                 run_id: context.runId,
                 per_page: 100,
               });
-              const emulatorJob = jobs.find(j => j.name.includes('emulator'));
+              const emulatorJob = jobs.find(j => j.name.includes('emulator') && j.name.includes('31'));
               if (emulatorJob) {
                 const step = emulatorJob.steps.find(s => s.name.includes('Run emulator tests'));
                 if (step) {
@@ -527,3 +523,47 @@ jobs:
                 body,
               });
             }
+
+  # Only once everything passed, and only for a versionName that wasn't released before
+  release:
+    runs-on: ubuntu-latest
+    needs: [build, emulator]
+    if: github.event_name == 'push'
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Check whether this version was released
+        id: version
+        run: |
+          VERSION=$(grep 'versionName' app/build.gradle.kts | head -1 | sed 's/.*"\(.*\)".*/\1/')
+          [ -n "$VERSION" ] || { echo "::error::No versionName found"; exit 1; }
+          EXISTING=$(git ls-remote --tags origin "refs/tags/v${VERSION}-build.*")
+          if [ -n "$EXISTING" ]; then
+            echo "::notice::v${VERSION} was already released. Change versionName to publish a new release."
+            echo "is_new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_new=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tag=v${VERSION}-build.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      - name: Download signed release APK
+        if: steps.version.outputs.is_new == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-apk
+
+      - name: Create GitHub Release
+        if: steps.version.outputs.is_new == 'true'
+        uses: softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b # v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: "Build ${{ steps.version.outputs.tag }}"
+          body: |
+            Automated build from commit ${{ github.sha }}
+            Branch: ${{ github.ref_name }}
+          files: app-release.apk
+          fail_on_unmatched_files: true
+          generate_release_notes: true
