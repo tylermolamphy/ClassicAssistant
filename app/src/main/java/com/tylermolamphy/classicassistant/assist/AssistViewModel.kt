@@ -25,7 +25,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 sealed interface AssistState {
     data object Starting : AssistState
     data object Listening : AssistState
-    data class Thinking(val transcript: String? = null) : AssistState
+    /** Sending the recording, of which the share [sent] has gone out, then waiting for replies. */
+    data class Thinking(val sent: Float = 0f, val transcript: String? = null) : AssistState
     /** What was added from the recording [captureId], and what wasn't. */
     data class Saved(
         val captureId: String,
@@ -161,7 +162,10 @@ class AssistViewModel(application: Application) : AndroidViewModel(application) 
         val outcome = withTimeoutOrNull(INTERACTIVE_TIMEOUT_MS) {
             processor.process(
                 capture.id,
-                onTranscript = { _state.value = AssistState.Thinking(it) },
+                onSent = { sent ->
+                    _state.update { if (it is AssistState.Thinking) it.copy(sent = sent) else it }
+                },
+                onTranscript = { _state.value = AssistState.Thinking(sent = 1f, transcript = it) },
                 onSaved = { savedSoFar += it }
             )
         } ?: if (savedSoFar.isEmpty()) {

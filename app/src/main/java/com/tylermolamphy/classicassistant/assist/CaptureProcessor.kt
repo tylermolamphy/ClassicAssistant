@@ -75,15 +75,19 @@ class CaptureProcessor(
     private val openRouter: (key: String) -> OpenRouterClient,
     private val tickTick: (token: String) -> TickTickClient
 ) {
-    /** [onSaved] reports each item as it is added, even if the caller is cancelled before the end. */
+    /**
+     * [onSent] gets the share of the recording sent so far, from 0 to 1, on a network thread.
+     * [onSaved] reports each item as it is added, even if the caller is cancelled before the end.
+     */
     suspend fun process(
         captureId: String,
+        onSent: (Float) -> Unit = {},
         onTranscript: (String) -> Unit = {},
         onSaved: (SavedItem) -> Unit = {}
     ): Outcome = LOCK.withLock {
         val capture = store.get(captureId) ?: return Outcome.Nothing
         try {
-            run(capture, onTranscript, onSaved)
+            run(capture, onSent, onTranscript, onSaved)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -106,6 +110,7 @@ class CaptureProcessor(
 
     private suspend fun run(
         initial: Capture,
+        onSent: (Float) -> Unit,
         onTranscript: (String) -> Unit,
         onSaved: (SavedItem) -> Unit
     ): Outcome {
@@ -116,7 +121,7 @@ class CaptureProcessor(
         }
 
         val transcript = capture.transcript
-            ?: client.transcribe(store.readAudio(capture.id), config.speechModel).also {
+            ?: client.transcribe(store.readAudio(capture.id), config.speechModel, onSent).also {
                 capture = capture.copy(transcript = it)
                 store.update(capture)
             }

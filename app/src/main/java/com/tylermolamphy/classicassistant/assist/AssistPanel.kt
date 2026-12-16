@@ -2,15 +2,20 @@ package com.tylermolamphy.classicassistant.assist
 
 import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -23,6 +28,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -42,14 +48,16 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -63,10 +71,17 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.PI
+import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 
@@ -76,9 +91,14 @@ private const val EXTRA_ITEM_VISIBLE_MS = 1_500L
 private const val MESSAGE_VISIBLE_MS = 3_000L
 private const val ACTION_VISIBLE_MS = 8_000L
 
-/** The assistant's bottom panel. Tapping outside it closes the screen. */
+/**
+ * The assistant's bottom panel, which slides in, and out again once [visible] is false, followed
+ * by [onHidden]. What's behind it isn't dimmed. Touches there do nothing: the window takes them, so a
+ * stray tap can't lose a recording or reach another app.
+ */
 @Composable
 fun AssistPanel(
+    visible: Boolean,
     state: AssistState,
     level: StateFlow<Float>,
     onFinishSpeaking: () -> Unit,
@@ -87,8 +107,18 @@ fun AssistPanel(
     onEdit: (SavedRef) -> Unit,
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onHidden: () -> Unit
 ) {
+    // Don't slide in again after a rotation
+    var wasShown by rememberSaveable { mutableStateOf(false) }
+    val shown = remember { MutableTransitionState(wasShown) }
+    shown.targetState = visible
+    LaunchedEffect(visible, shown.isIdle, shown.currentState) {
+        if (shown.currentState) wasShown = true
+        if (!visible && shown.isIdle && !shown.currentState) onHidden()
+    }
+
     // Touching the panel keeps it open until the user closes it
     var keepOpen by remember(state::class) { mutableStateOf(false) }
     AutoClose(state, keepOpen, onClose)
@@ -103,65 +133,68 @@ fun AssistPanel(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.4f))
-            .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClose),
+            .testTag("assistScreen"),
         contentAlignment = Alignment.BottomCenter
     ) {
-        Surface(
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            tonalElevation = 3.dp,
-            modifier = Modifier
-                .widthIn(max = 560.dp)
-                .fillMaxWidth()
-                .testTag("assistPanel")
-                .pointerInput(state) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        keepOpen = true
-                    }
-                }
-                // Taps on the panel itself must not reach the scrim
-                .clickable(remember { MutableInteractionSource() }, indication = null) {
-                    if (state is AssistState.Listening) onFinishSpeaking()
-                }
+        AnimatedVisibility(
+            visibleState = shown,
+            enter = slideInVertically(tween(300)) { it },
+            exit = slideOutVertically(tween(200, easing = FastOutLinearInEasing)) { it }
         ) {
-            AnimatedContent(
-                targetState = state,
-                contentKey = { it::class },
-                label = "assist",
+            Surface(
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                tonalElevation = 3.dp,
+                // Sets it apart from an app of the same colour
+                shadowElevation = 8.dp,
                 modifier = Modifier
-                    .navigationBarsPadding()
-                    .padding(24.dp)
-            ) { current ->
-                Column(
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
+                    .testTag("assistPanel")
+                    .pointerInput(state) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            keepOpen = true
+                        }
+                    }
+                    .clickable(remember { MutableInteractionSource() }, indication = null) {
+                        if (state is AssistState.Listening) onFinishSpeaking()
+                    }
+            ) {
+                AnimatedContent(
+                    targetState = state,
+                    contentKey = { it::class },
+                    label = "assist",
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    when (current) {
-                        AssistState.Starting, AssistState.Listening -> {
-                            ListeningOrb(level)
-                            Title("Listening…")
-                            Detail("Tap when you're done")
-                        }
-                        is AssistState.Thinking -> {
-                            ThinkingOrb()
-                            Title(current.transcript?.let { "“$it”" } ?: "Thinking…")
-                        }
-                        is AssistState.Saved -> SavedContent(
-                            current, keepOpen, onUndo, onUndoAll, onEdit, onOpenSettings, onClose
-                        )
-                        is AssistState.Message -> {
-                            Title(current.title)
-                            current.detail?.let { Detail(it) }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (current.canRetry) TextButton(onClick = onRetry) { Text("Try again") }
-                                if (current.needsSettings) {
-                                    TextButton(onClick = onOpenSettings) { Text("Open settings") }
+                        .navigationBarsPadding()
+                        .padding(24.dp)
+                ) { current ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        when (current) {
+                            AssistState.Starting, AssistState.Listening -> {
+                                ListeningOrb(level)
+                                Title("Listening…")
+                                Detail("Tap when you're done")
+                            }
+                            is AssistState.Thinking -> ThinkingContent(current)
+                            is AssistState.Saved -> SavedContent(
+                                current, keepOpen, onUndo, onUndoAll, onEdit, onOpenSettings, onClose
+                            )
+                            is AssistState.Message -> {
+                                Title(current.title)
+                                current.detail?.let { Detail(it) }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (current.canRetry) TextButton(onClick = onRetry) { Text("Try again") }
+                                    if (current.needsSettings) {
+                                        TextButton(onClick = onOpenSettings) { Text("Open settings") }
+                                    }
+                                    TextButton(onClick = onClose) { Text("Close") }
                                 }
-                                TextButton(onClick = onClose) { Text("Close") }
                             }
                         }
                     }
@@ -380,23 +413,82 @@ private fun ListeningOrb(level: StateFlow<Float>) {
     }
 }
 
-/** Two arcs circling a still centre. */
+/** A wave while the recording is being sent, then a stream of digits while waiting for replies. */
 @Composable
-private fun ThinkingOrb() {
-    val angle by rememberInfiniteTransition(label = "thinking").animateFloat(
+private fun ThinkingContent(state: AssistState.Thinking) {
+    // Animated so that the wave can be seen even if sending takes no time
+    val sent by animateFloatAsState(state.sent, tween(400), label = "sent")
+    val waiting = sent >= 1f
+    Crossfade(waiting, label = "stage") { if (it) ReplyStream() else SendingWave { sent } }
+    Title(state.transcript?.let { "“$it”" } ?: if (waiting) "Thinking…" else "Sending…")
+}
+
+private val StageModifier = Modifier.widthIn(max = 280.dp).fillMaxWidth().height(96.dp)
+
+/** A wave travelling left to right, which is filled in up to the share that was [sent]. */
+@Composable
+private fun SendingWave(sent: () -> Float) {
+    val phase by rememberInfiniteTransition(label = "wave").animateFloat(
         initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(1_200, easing = LinearEasing)),
-        label = "angle"
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
+        label = "phase"
     )
     val primary = MaterialTheme.colorScheme.primary
-    val tertiary = MaterialTheme.colorScheme.tertiary
-    Canvas(Modifier.size(96.dp).clearAndSetSemantics {}) {
-        val stroke = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round)
-        val inset = stroke.width / 2
-        val arcSize = Size(size.width - stroke.width, size.height - stroke.width)
-        drawCircle(primary, size.minDimension * 0.18f)
-        drawArc(primary, angle, 100f, false, Offset(inset, inset), arcSize, style = stroke)
-        drawArc(tertiary, angle + 180f, 100f, false, Offset(inset, inset), arcSize, style = stroke)
+    val path = remember { Path() }
+    Canvas(StageModifier.clearAndSetSemantics { testTag = "sendingWave" }) {
+        val stroke = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val length = size.width - stroke.width
+        path.rewind()
+        for (step in 0..WAVE_STEPS) {
+            val along = step / WAVE_STEPS.toFloat()
+            // Flat at both ends
+            val height = size.height * 0.3f * sin(PI.toFloat() * along)
+            val x = stroke.width / 2 + length * along
+            val y = center.y + height * sin(2 * PI.toFloat() * (WAVES * along - phase))
+            if (step == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        drawPath(path, primary.copy(alpha = 0.25f), style = stroke)
+        clipRect(right = size.width * sent()) { drawPath(path, primary, style = stroke) }
     }
 }
+
+/** Ones and zeros flowing right to left. */
+@Composable
+private fun ReplyStream() {
+    val phase by rememberInfiniteTransition(label = "stream").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(4_000, easing = LinearEasing)),
+        label = "phase"
+    )
+    val measurer = rememberTextMeasurer()
+    val style = MaterialTheme.typography.titleLarge.copy(
+        fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold
+    )
+    val digits = remember(measurer, style) { listOf("0", "1").map { measurer.measure(it, style) } }
+    val colors = listOf(
+        MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary
+    )
+    Canvas(StageModifier.clearAndSetSemantics { testTag = "replyStream" }) {
+        val cell = digits[0].size.width * 1.5f
+        val rowHeight = size.height / STREAM_ROWS.size
+        STREAM_ROWS.forEachIndexed { index, row ->
+            // Each row moves a whole number of its lengths, so the animation repeats without a jump
+            val shift = phase * row.length * (if (index == 1) 2 else 1)
+            val first = shift.toInt()
+            for (column in first..first + (size.width / cell).toInt() + 1) {
+                val x = (column - shift) * cell
+                val digit = digits[row[column % row.length].digitToInt()]
+                val middle = (x + digit.size.width / 2) / size.width
+                // Fades in on the right and out on the left
+                val alpha = (minOf(middle, 1 - middle) * 5).coerceIn(0f, 1f)
+                drawText(digit, colors[index], Offset(x, rowHeight * (index + 0.5f) - digit.size.height / 2), alpha)
+            }
+        }
+    }
+}
+
+private const val WAVES = 4
+private const val WAVE_STEPS = 120
+private val STREAM_ROWS = listOf("0110100110010111", "1011001011010010", "0100111010110001")

@@ -28,6 +28,7 @@ internal val ServiceJson = Json {
 }
 
 fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+    .socketFactory(SmallSendBufferSocketFactory())
     .connectTimeout(8, TimeUnit.SECONDS)
     .readTimeout(20, TimeUnit.SECONDS)
     .callTimeout(30, TimeUnit.SECONDS)
