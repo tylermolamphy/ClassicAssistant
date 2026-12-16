@@ -2,16 +2,20 @@ package com.tylermolamphy.classicassistant.assist
 
 import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -44,11 +48,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -87,9 +91,13 @@ private const val EXTRA_ITEM_VISIBLE_MS = 1_500L
 private const val MESSAGE_VISIBLE_MS = 3_000L
 private const val ACTION_VISIBLE_MS = 8_000L
 
-/** The assistant's bottom panel. Tapping outside it closes the screen. */
+/**
+ * The assistant's bottom panel, which slides in, and out again once [visible] is false, followed
+ * by [onHidden]. What's behind it isn't dimmed, but can't be touched: tapping there closes the panel.
+ */
 @Composable
 fun AssistPanel(
+    visible: Boolean,
     state: AssistState,
     level: StateFlow<Float>,
     onFinishSpeaking: () -> Unit,
@@ -98,8 +106,18 @@ fun AssistPanel(
     onEdit: (SavedRef) -> Unit,
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onHidden: () -> Unit
 ) {
+    // Don't slide in again after a rotation
+    var wasShown by rememberSaveable { mutableStateOf(false) }
+    val shown = remember { MutableTransitionState(wasShown) }
+    shown.targetState = visible
+    LaunchedEffect(visible, shown.isIdle, shown.currentState) {
+        if (shown.currentState) wasShown = true
+        if (!visible && shown.isIdle && !shown.currentState) onHidden()
+    }
+
     // Touching the panel keeps it open until the user closes it
     var keepOpen by remember(state::class) { mutableStateOf(false) }
     AutoClose(state, keepOpen, onClose)
@@ -114,62 +132,70 @@ fun AssistPanel(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.4f))
+            .testTag("assistScreen")
             .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClose),
         contentAlignment = Alignment.BottomCenter
     ) {
-        Surface(
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            tonalElevation = 3.dp,
-            modifier = Modifier
-                .widthIn(max = 560.dp)
-                .fillMaxWidth()
-                .testTag("assistPanel")
-                .pointerInput(state) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        keepOpen = true
-                    }
-                }
-                // Taps on the panel itself must not reach the scrim
-                .clickable(remember { MutableInteractionSource() }, indication = null) {
-                    if (state is AssistState.Listening) onFinishSpeaking()
-                }
+        AnimatedVisibility(
+            visibleState = shown,
+            enter = slideInVertically(tween(300)) { it },
+            exit = slideOutVertically(tween(200, easing = FastOutLinearInEasing)) { it }
         ) {
-            AnimatedContent(
-                targetState = state,
-                contentKey = { it::class },
-                label = "assist",
+            Surface(
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                tonalElevation = 3.dp,
+                // Sets it apart from an app of the same colour
+                shadowElevation = 8.dp,
                 modifier = Modifier
-                    .navigationBarsPadding()
-                    .padding(24.dp)
-            ) { current ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    when (current) {
-                        AssistState.Starting, AssistState.Listening -> {
-                            ListeningOrb(level)
-                            Title("Listening…")
-                            Detail("Tap when you're done")
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
+                    .testTag("assistPanel")
+                    .pointerInput(state) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            keepOpen = true
                         }
-                        is AssistState.Thinking -> ThinkingContent(current)
-                        is AssistState.Saved -> SavedContent(
-                            current, keepOpen, onUndo, onUndoAll, onEdit, onOpenSettings, onClose
-                        )
-                        is AssistState.Message -> {
-                            Title(current.title)
-                            current.detail?.let { Detail(it) }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (current.canRetry) TextButton(onClick = onRetry) { Text("Try again") }
-                                if (current.needsSettings) {
-                                    TextButton(onClick = onOpenSettings) { Text("Open settings") }
+                    }
+                    // Taps on the panel itself must not close it
+                    .clickable(remember { MutableInteractionSource() }, indication = null) {
+                        if (state is AssistState.Listening) onFinishSpeaking()
+                    }
+            ) {
+                AnimatedContent(
+                    targetState = state,
+                    contentKey = { it::class },
+                    label = "assist",
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .padding(24.dp)
+                ) { current ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        when (current) {
+                            AssistState.Starting, AssistState.Listening -> {
+                                ListeningOrb(level)
+                                Title("Listening…")
+                                Detail("Tap when you're done")
+                            }
+                            is AssistState.Thinking -> ThinkingContent(current)
+                            is AssistState.Saved -> SavedContent(
+                                current, keepOpen, onUndo, onUndoAll, onEdit, onOpenSettings, onClose
+                            )
+                            is AssistState.Message -> {
+                                Title(current.title)
+                                current.detail?.let { Detail(it) }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (current.canRetry) TextButton(onClick = onRetry) { Text("Try again") }
+                                    if (current.needsSettings) {
+                                        TextButton(onClick = onOpenSettings) { Text("Open settings") }
+                                    }
+                                    TextButton(onClick = onClose) { Text("Close") }
                                 }
-                                TextButton(onClick = onClose) { Text("Close") }
                             }
                         }
                     }

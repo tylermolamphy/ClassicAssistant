@@ -10,11 +10,14 @@ import android.os.Bundle
 import android.provider.CalendarContract
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import com.tylermolamphy.classicassistant.MainActivity
 import com.tylermolamphy.classicassistant.ui.theme.ClassicAssistantTheme
@@ -32,6 +35,7 @@ class AssistActivity : ComponentActivity() {
     private val viewModel: AssistViewModel by viewModels()
     private var closeJob: Job? = null
     private var startOnResume = false
+    private var panelVisible by mutableStateOf(true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,7 +45,9 @@ class AssistActivity : ComponentActivity() {
         setContent {
             ClassicAssistantTheme {
                 val state by viewModel.state.collectAsState()
+                BackHandler(onBack = ::slideAway)
                 AssistPanel(
+                    visible = panelVisible,
                     state = state,
                     level = viewModel.level,
                     onFinishSpeaking = viewModel::finishSpeaking,
@@ -50,7 +56,8 @@ class AssistActivity : ComponentActivity() {
                     onEdit = ::edit,
                     onRetry = viewModel::start,
                     onOpenSettings = { openUnlocked(MainActivity.voiceSettingsIntent(this)) },
-                    onClose = ::close
+                    onClose = ::slideAway,
+                    onHidden = ::close
                 )
             }
         }
@@ -60,6 +67,7 @@ class AssistActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         startOnResume = true
+        panelVisible = true
     }
 
     override fun onStart() {
@@ -84,6 +92,11 @@ class AssistActivity : ComponentActivity() {
             delay(500)
             close()
         }
+    }
+
+    /** Closes the screen once the panel has slid out. */
+    private fun slideAway() {
+        panelVisible = false
     }
 
     private fun close() = finishAndRemoveTask()

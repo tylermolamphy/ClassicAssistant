@@ -7,7 +7,9 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.CalendarContract
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isNotDisplayed
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -18,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -217,6 +220,27 @@ class VoiceAssistantTest {
             compose.waitUntil(5_000) { panelPart("sendingWave").isNotDisplayed() }
             replyGate.countDown()
             waitForText("Event added to Voice Test")
+        }
+    }
+
+    @Test
+    fun tappingOutside_closesThePanel() = closesAfter {
+        compose.onNodeWithTag("assistScreen").performTouchInput { click(Offset(centerX, height * 0.1f)) }
+    }
+
+    @Test
+    fun goingBack_closesThePanel() = closesAfter { scenario ->
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+    }
+
+    private fun closesAfter(action: (ActivityScenario<AssistActivity>) -> Unit) {
+        recording = null
+        launch().use { scenario ->
+            waitForText("Didn't hear anything")
+            // Touching the panel stops it from closing by itself
+            compose.onNodeWithText("Didn't hear anything").performClick()
+            action(scenario)
+            compose.waitUntil(5_000) { scenario.state == Lifecycle.State.DESTROYED }
         }
     }
 

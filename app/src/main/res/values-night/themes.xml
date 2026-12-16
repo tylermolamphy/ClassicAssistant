@@ -4,5 +4,8 @@
     <style name="Theme.ClassicAssistant.Assist" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <!-- The panel slides by itself -->
+        <item name="android:windowAnimationStyle">@null</item>
     </style>
 </resources>
