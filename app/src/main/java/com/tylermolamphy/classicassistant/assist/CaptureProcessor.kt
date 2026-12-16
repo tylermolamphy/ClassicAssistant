@@ -76,6 +76,13 @@ data class VoiceConfig(
 interface EventStore {
     /** Returns the event id and calendar name. Throws [ServiceException] if it can't be saved. */
     suspend fun save(event: CalendarEvent): Pair<Long, String>
+
+    /** The highest event id so far, or 0 if there are no events. Later events get higher ids. */
+    suspend fun newestId(): Long
+
+    /** Like [save], but for an event that was already saved after [afterId] and isn't in [except]. */
+    suspend fun find(event: CalendarEvent, afterId: Long, except: Set<Long>): Pair<Long, String>?
+
     suspend fun delete(eventId: Long): Boolean
 }
 
@@ -193,7 +200,7 @@ class CaptureProcessor(
                 saved[index] = withContext(NonCancellable) {
                     val item = when (entry.item.type) {
                         SpokenItem.Type.TASK -> saveTask(index, progress, config)
-                        SpokenItem.Type.EVENT -> saveEvent(entry.item, capture)
+                        SpokenItem.Type.EVENT -> saveEvent(index, progress, capture)
                         SpokenItem.Type.TIMER, SpokenItem.Type.ALARM -> sendToClock(index, entry.item)
                     }
                     progress.update(index) { it.copy(ref = item.ref) }
@@ -258,14 +265,27 @@ class CaptureProcessor(
         return ServiceException("Something went wrong with this recording.", retryable = false, cause = this)
     }
 
-    private suspend fun saveEvent(item: SpokenItem, capture: Capture): SavedItem {
+    private suspend fun saveEvent(index: Int, progress: Progress, capture: Capture): SavedItem {
+        val entry = progress.entries[index]
+        val item = entry.item
         // With several items the transcript is mostly about other things
         val transcript = capture.transcript?.takeIf { capture.entries?.size == 1 }
         val description = InputValidation.truncate(
             listOfNotNull(item.notes, transcript).filter { it.isNotBlank() }.joinToString("\n\n"),
             InputValidation.MAX_DESCRIPTION_LENGTH
         )
-        val (id, calendar) = events.save(item.toCalendarEvent(description))
+        val event = item.toCalendarEvent(description)
+        // An earlier attempt may have been killed between saving the event and noting it
+        val existing = entry.eventsBefore?.let { before ->
+            // The same thing may have been asked for twice in one recording
+            val others = progress.entries.mapNotNull { (it.ref as? SavedRef.Event)?.eventId }.toSet()
+            events.find(event, before, others)
+        }
+        val (id, calendar) = existing ?: run {
+            val newest = events.newestId()
+            progress.update(index) { it.copy(eventsBefore = newest) }
+            events.save(event)
+        }
         return SavedItem(item, calendar, SavedRef.Event(id))
     }
 

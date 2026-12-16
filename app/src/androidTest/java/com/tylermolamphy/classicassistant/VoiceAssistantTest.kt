@@ -32,14 +32,20 @@ import com.tylermolamphy.classicassistant.assist.AssistGraph
 import com.tylermolamphy.classicassistant.assist.CaptureWorker
 import com.tylermolamphy.classicassistant.assist.ClockApp
 import com.tylermolamphy.classicassistant.assist.DeviceClock
+import com.tylermolamphy.classicassistant.assist.Entry
 import com.tylermolamphy.classicassistant.assist.MicrophoneRecorder
+import com.tylermolamphy.classicassistant.assist.Outcome
+import com.tylermolamphy.classicassistant.assist.SavedRef
+import com.tylermolamphy.classicassistant.assist.SpokenItem
 import com.tylermolamphy.classicassistant.assist.VoiceRecorder
+import com.tylermolamphy.classicassistant.data.CalendarRepository
 import com.tylermolamphy.classicassistant.data.PreferencesRepository
 import com.tylermolamphy.classicassistant.network.defaultHttpClient
 import java.io.IOException
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZonedDateTime
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.delay
@@ -217,6 +223,43 @@ class VoiceAssistantTest {
             compose.waitUntil(10_000) { scenario.state == Lifecycle.State.DESTROYED }
         }
         assertTrue(AssistGraph.captureStore(context).list().isEmpty())
+    }
+
+    /** Stores a recording as it is left if the app is killed around saving [entries], then retries it. */
+    private suspend fun resume(vararg entries: Entry): Outcome.Saved {
+        val store = AssistGraph.captureStore(context)
+        val capture = store.add(byteArrayOf(1, 2, 3), ZonedDateTime.now())
+        store.update(capture.copy(transcript = "what I said", entries = entries.toList()))
+        return AssistGraph.processor(context).process(capture.id) as Outcome.Saved
+    }
+
+    private fun spokenEvent(title: String, startTime: String?) =
+        SpokenItem(SpokenItem.Type.EVENT, title, LocalDate.now().plusDays(1).toString(), startTime)
+
+    @Test
+    fun interruptedEvents_areFound_notAddedTwice() = runBlocking {
+        val calendars = CalendarRepository(context.contentResolver)
+        val items = listOf(spokenEvent("Dentist", "15:00"), spokenEvent("Holiday", null))
+        val before = calendars.newestEventId()
+        val ids = items.map { calendars.insertEvent(calendarId, it.toCalendarEvent(""))!! }
+
+        val saved = resume(*items.map { Entry(it, eventsBefore = before) }.toTypedArray()).items
+        assertEquals(ids.map { SavedRef.Event(it) }, saved.map { it.ref })
+        assertEquals(listOf("Voice Test", "Voice Test"), saved.map { it.destination })
+        assertEquals(listOf("Dentist", "Holiday"), eventTitles().sorted())
+    }
+
+    @Test
+    fun interruptedEvent_isAdded_ifOnlyOthersLikeItExist() = runBlocking {
+        val calendars = CalendarRepository(context.contentResolver)
+        val item = spokenEvent("Dentist", "15:00")
+        calendars.insertEvent(calendarId, item.toCalendarEvent(""))
+        val before = calendars.newestEventId()
+        val other = calendars.insertEvent(calendarId, spokenEvent("Dentist", "14:00").toCalendarEvent(""))!!
+
+        val ref = resume(Entry(item, eventsBefore = before)).items.single().ref as SavedRef.Event
+        assertTrue(ref.eventId > other)
+        assertEquals(3, eventTitles().size)
     }
 
     @Test

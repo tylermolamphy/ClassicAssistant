@@ -11,6 +11,7 @@ import com.tylermolamphy.classicassistant.assist.Unsaved
 import com.tylermolamphy.classicassistant.assist.VoiceConfig
 import com.tylermolamphy.classicassistant.model.CalendarEvent
 import com.tylermolamphy.classicassistant.network.OpenRouterClient
+import com.tylermolamphy.classicassistant.network.ServiceException
 import com.tylermolamphy.classicassistant.network.TickTickClient
 import java.time.DayOfWeek
 import java.time.Instant
@@ -32,6 +33,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -51,10 +53,20 @@ class CaptureProcessorTest {
 
     private class FakeEvents : EventStore {
         val saved = mutableListOf<CalendarEvent>()
+        /** Called right after an event was saved, before the app can note it. */
+        var afterSave: () -> Unit = {}
         override suspend fun save(event: CalendarEvent): Pair<Long, String> {
             saved += event
+            afterSave()
             return saved.size.toLong() to "Home"
         }
+        override suspend fun newestId() = saved.size.toLong()
+        override suspend fun find(event: CalendarEvent, afterId: Long, except: Set<Long>): Pair<Long, String>? =
+            saved.withIndex().map { (index, it) -> index + 1L to it }
+                .firstOrNull { (id, it) ->
+                    id > afterId && id !in except && it.title == event.title &&
+                        it.startDate == event.startDate && it.startTime == event.startTime
+                }?.let { it.first to "Home" }
         override suspend fun delete(eventId: Long) = true
     }
 
@@ -193,6 +205,52 @@ class CaptureProcessorTest {
         reply("""{"tasks":[{"id":"$old","projectId":"inbox1","title":"Buy milk"}]}""")
         reply("""{"id":"new","projectId":"inbox1","title":"Buy milk"}""")
         assertEquals(SavedRef.Task("inbox1", "new"), process(capture).saved.single().ref)
+    }
+
+    /** Errors aren't caught, so the recording stays as it would if the app were killed. */
+    private class KilledError : Error()
+
+    @Test
+    fun `event saved just before the app was killed is found instead of added twice`() {
+        val capture = capture()
+        replyTranscript("dentist"); replyItems(event)
+        events.afterSave = { throw KilledError() }
+        assertThrows(KilledError::class.java) { process(capture) }
+        assertNull(store.get(capture.id)!!.entries!!.single().ref)
+
+        events.afterSave = {}
+        assertEquals(SavedRef.Event(1), process(capture).saved.single().ref)
+        assertEquals(1, events.saved.size)
+        assertTrue(store.list().isEmpty())
+    }
+
+    @Test
+    fun `an older event that looks the same is not mistaken for this one`() {
+        replyTranscript("dentist"); replyItems(event)
+        process(capture())
+
+        val capture = capture()
+        replyTranscript("dentist"); replyItems(event)
+        // Killed before the event was saved
+        events.afterSave = { events.saved.removeAt(events.saved.lastIndex); throw KilledError() }
+        assertThrows(KilledError::class.java) { process(capture) }
+        events.afterSave = {}
+        assertEquals(SavedRef.Event(2), process(capture).saved.single().ref)
+    }
+
+    @Test
+    fun `an event asked for twice isn't mistaken for an interrupted one`() {
+        val capture = capture()
+        replyTranscript("dentist and dentist"); replyItems(event, event)
+        // The first can't be saved, the second can
+        events.afterSave = {
+            events.afterSave = {}
+            events.saved.clear()
+            throw ServiceException("The calendar didn't accept the event.", retryable = true)
+        }
+        assertEquals(1, process(capture).saved.size)
+        assertEquals(SavedRef.Event(2), process(capture).saved.single().ref)
+        assertEquals(2, events.saved.size)
     }
 
     @Test
