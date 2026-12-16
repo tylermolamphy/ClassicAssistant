@@ -8,6 +8,8 @@ import android.net.Uri
 import android.provider.CalendarContract
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isNotDisplayed
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -31,6 +33,8 @@ import com.tylermolamphy.classicassistant.data.PreferencesRepository
 import com.tylermolamphy.classicassistant.network.defaultHttpClient
 import java.io.IOException
 import java.time.LocalDate
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -40,6 +44,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -72,6 +77,9 @@ class VoiceAssistantTest {
     @Volatile private var online = true
     @Volatile private var items = listOf<JSONObject>()
     @Volatile private var tickTickUp = true
+    /** Held closed to keep the recording from being sent, or its transcript from arriving. */
+    @Volatile private var sendGate = CountDownLatch(0)
+    @Volatile private var replyGate = CountDownLatch(0)
     private val taskCount = java.util.concurrent.atomic.AtomicInteger()
     @Volatile private var recording: ByteArray? = byteArrayOf(1, 2, 3)
     private val requests = java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -81,6 +89,11 @@ class VoiceAssistantTest {
         requests += "${request.method} ${request.url.encodedPath}"
         if (!online) throw IOException("offline")
         if (!tickTickUp && request.url.host == "api.ticktick.com") throw IOException("TickTick is down")
+        if (request.url.encodedPath.endsWith("/audio/transcriptions")) {
+            sendGate.await(10, TimeUnit.SECONDS)
+            request.body!!.writeTo(Buffer())
+            replyGate.await(10, TimeUnit.SECONDS)
+        }
         val body = when {
             request.url.encodedPath.endsWith("/audio/transcriptions") -> """{"text":"what I said"}"""
             request.url.encodedPath.endsWith("/chat/completions") -> JSONObject().put(
@@ -168,6 +181,9 @@ class VoiceAssistantTest {
         compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
     }
 
+    /** A part of the panel. Being clickable, the panel hides its parts' tags from the merged tree. */
+    private fun panelPart(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true)
+
     private fun task(title: String) = JSONObject(mapOf("type" to "task", "title" to title))
 
     private fun dentist() = JSONObject(
@@ -184,6 +200,24 @@ class VoiceAssistantTest {
             compose.waitUntil(10_000) { scenario.state == Lifecycle.State.DESTROYED }
         }
         assertTrue(AssistGraph.captureStore(context).list().isEmpty())
+    }
+
+    @Test
+    fun sendingAndWaiting_areShownSeparately() {
+        items = listOf(dentist())
+        sendGate = CountDownLatch(1)
+        replyGate = CountDownLatch(1)
+        launch().use {
+            waitForText("Sending…")
+            compose.waitUntil(5_000) { panelPart("sendingWave").isDisplayed() }
+            panelPart("replyStream").assertDoesNotExist()
+            sendGate.countDown()
+            waitForText("Thinking…")
+            compose.waitUntil(5_000) { panelPart("replyStream").isDisplayed() }
+            compose.waitUntil(5_000) { panelPart("sendingWave").isNotDisplayed() }
+            replyGate.countDown()
+            waitForText("Event added to Voice Test")
+        }
     }
 
     @Test

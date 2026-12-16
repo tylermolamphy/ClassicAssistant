@@ -16,7 +16,6 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 
 /** Speech-to-text and structured text generation through OpenRouter. */
 class OpenRouterClient(
@@ -24,8 +23,11 @@ class OpenRouterClient(
     private val apiKey: String,
     private val baseUrl: String = "https://openrouter.ai/api/v1"
 ) {
-    /** Returns the transcript of [wav], which is blank if no words were recognised. */
-    suspend fun transcribe(wav: ByteArray, model: String): String {
+    /**
+     * Returns the transcript of [wav], which is blank if no words were recognised.
+     * [onSent] gets the share of the request sent so far, from 0 to 1, on a network thread.
+     */
+    suspend fun transcribe(wav: ByteArray, model: String, onSent: (Float) -> Unit = {}): String {
         val reply = post("audio/transcriptions", buildJsonObject {
             put("model", model)
             putJsonObject("input_audio") {
@@ -33,7 +35,7 @@ class OpenRouterClient(
                 put("format", "wav")
             }
             putPrivacy()
-        })
+        }, onSent)
         return (reply["text"] as? JsonPrimitive)?.contentOrNull?.trim() ?: throw unexpectedReply()
     }
 
@@ -74,10 +76,9 @@ class OpenRouterClient(
         http.send(SERVICE, request("key").get().build())
     }
 
-    private suspend fun post(path: String, body: JsonObject): JsonObject {
-        val text = http.send(
-            SERVICE, request(path).post(body.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
-        )
+    private suspend fun post(path: String, json: JsonObject, onSent: (Float) -> Unit = {}): JsonObject {
+        val body = ProgressRequestBody(json.toString().encodeToByteArray(), JSON_MEDIA_TYPE, onSent)
+        val text = http.send(SERVICE, request(path).post(body).build())
         val reply = try {
             ServiceJson.parseToJsonElement(text).jsonObject
         } catch (e: SerializationException) {
