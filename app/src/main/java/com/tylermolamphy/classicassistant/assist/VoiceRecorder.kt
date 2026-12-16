@@ -1,9 +1,11 @@
 package com.tylermolamphy.classicassistant.assist
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -20,8 +22,9 @@ interface VoiceRecorder {
     suspend fun record(onLevel: (Float) -> Unit, stopRequested: () -> Boolean): ByteArray?
 }
 
-/** Needs the RECORD_AUDIO permission and a visible activity. */
-class MicrophoneRecorder : VoiceRecorder {
+/** Uses the phone's own microphone. Needs the RECORD_AUDIO permission and a visible activity. */
+class MicrophoneRecorder(context: Context) : VoiceRecorder {
+    private val context = context.applicationContext
 
     @SuppressLint("MissingPermission") // Checked by AssistViewModel before recording
     override suspend fun record(
@@ -36,6 +39,9 @@ class MicrophoneRecorder : VoiceRecorder {
         )
         try {
             if (recorder.state != AudioRecord.STATE_INITIALIZED) throw IOException("Microphone unavailable")
+            if (!recorder.setPreferredDevice(PhoneAudio.microphone(context))) {
+                Log.w("MicrophoneRecorder", "Couldn't choose the phone's microphone")
+            }
             recorder.startRecording()
             if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                 throw IOException("Microphone in use")

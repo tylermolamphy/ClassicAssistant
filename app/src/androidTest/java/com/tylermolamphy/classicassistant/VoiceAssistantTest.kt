@@ -146,7 +146,7 @@ class VoiceAssistantTest {
     fun tearDown() {
         clearPending()
         AssistGraph.httpClient = defaultHttpClient()
-        AssistGraph.recorderFactory = { MicrophoneRecorder() }
+        AssistGraph.recorderFactory = ::MicrophoneRecorder
         context.contentResolver.delete(
             asSyncAdapter(CalendarContract.Calendars.CONTENT_URI).buildUpon().appendPath("$calendarId").build(),
             null, null

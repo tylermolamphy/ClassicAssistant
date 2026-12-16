@@ -22,7 +22,7 @@ object AssistGraph {
     var httpClient: OkHttpClient = defaultHttpClient()
 
     @VisibleForTesting
-    var recorderFactory: () -> VoiceRecorder = { MicrophoneRecorder() }
+    var recorderFactory: (Context) -> VoiceRecorder = ::MicrophoneRecorder
 
     @Volatile
     private var store: CaptureStore? = null

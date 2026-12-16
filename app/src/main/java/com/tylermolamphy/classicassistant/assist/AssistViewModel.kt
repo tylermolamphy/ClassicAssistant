@@ -146,7 +146,7 @@ class AssistViewModel(application: Application) : AndroidViewModel(application) 
         _state.value = AssistState.Listening
         val spokenAt = ZonedDateTime.now()
         val wav = try {
-            AssistGraph.recorderFactory().record(onLevel = { _level.value = it }, stopRequested = { stopRequested })
+            AssistGraph.recorderFactory(app).record(onLevel = { _level.value = it }, stopRequested = { stopRequested })
         } catch (e: IOException) {
             Log.w("AssistViewModel", "Recording failed", e)
             return fail(AssistState.Message("Can't use the microphone", "Another app may be using it.", canRetry = true))
