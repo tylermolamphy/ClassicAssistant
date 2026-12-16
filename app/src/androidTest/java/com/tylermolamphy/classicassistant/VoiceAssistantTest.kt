@@ -211,11 +211,9 @@ class VoiceAssistantTest {
         sendGate = CountDownLatch(1)
         replyGate = CountDownLatch(1)
         launch().use {
-            waitForText("Sending…")
-            compose.waitUntil(5_000) { panelPart("sendingWave").isDisplayed() }
+            compose.waitUntil(10_000) { panelPart("sendingWave").isDisplayed() }
             panelPart("replyStream").assertDoesNotExist()
             sendGate.countDown()
-            waitForText("Thinking…")
             compose.waitUntil(5_000) { panelPart("replyStream").isDisplayed() }
             compose.waitUntil(5_000) { panelPart("sendingWave").isNotDisplayed() }
             replyGate.countDown()

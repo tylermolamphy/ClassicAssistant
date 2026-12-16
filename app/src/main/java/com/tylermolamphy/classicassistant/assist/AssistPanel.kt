@@ -4,6 +4,7 @@ import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.MutableTransitionState
@@ -419,8 +420,14 @@ private fun ThinkingContent(state: AssistState.Thinking) {
     // Animated so that the wave can be seen even if sending takes no time
     val sent by animateFloatAsState(state.sent, tween(400), label = "sent")
     val waiting = sent >= 1f
-    Crossfade(waiting, label = "stage") { if (it) ReplyStream() else SendingWave { sent } }
-    Title(state.transcript?.let { "“$it”" } ?: if (waiting) "Thinking…" else "Sending…")
+    Column(
+        modifier = Modifier.animateContentSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Crossfade(waiting, label = "stage") { if (it) ReplyStream() else SendingWave { sent } }
+        state.transcript?.let { Title("“$it”") }
+    }
 }
 
 private val StageModifier = Modifier.widthIn(max = 280.dp).fillMaxWidth().height(96.dp)
@@ -436,7 +443,7 @@ private fun SendingWave(sent: () -> Float) {
     )
     val primary = MaterialTheme.colorScheme.primary
     val path = remember { Path() }
-    Canvas(StageModifier.clearAndSetSemantics { testTag = "sendingWave" }) {
+    Canvas(StageModifier.clearAndSetSemantics { testTag = "sendingWave"; contentDescription = "Sending" }) {
         val stroke = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         val length = size.width - stroke.width
         path.rewind()
@@ -470,7 +477,7 @@ private fun ReplyStream() {
     val colors = listOf(
         MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary
     )
-    Canvas(StageModifier.clearAndSetSemantics { testTag = "replyStream" }) {
+    Canvas(StageModifier.clearAndSetSemantics { testTag = "replyStream"; contentDescription = "Thinking" }) {
         val cell = digits[0].size.width * 1.5f
         val rowHeight = size.height / STREAM_ROWS.size
         STREAM_ROWS.forEachIndexed { index, row ->
