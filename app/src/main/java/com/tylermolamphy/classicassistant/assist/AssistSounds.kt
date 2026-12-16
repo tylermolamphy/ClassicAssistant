@@ -4,12 +4,17 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Build
+import android.util.Log
 import androidx.annotation.RawRes
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Plays the assistant's short cues. They follow the ringer, so silent mode stays silent. */
+/**
+ * Plays the assistant's short cues on the phone's own speaker. They follow the ringer, so silent
+ * mode stays silent.
+ */
 class AssistSounds(context: Context) {
     private val context = context.applicationContext
 
@@ -26,6 +31,12 @@ class AssistSounds(context: Context) {
                 if (player == null) {
                     continuation.resume(Unit)
                     return@suspendCancellableCoroutine
+                }
+                // Android 8 can't choose the speaker for a MediaPlayer
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    !player.setPreferredDevice(PhoneAudio.speaker(context))
+                ) {
+                    Log.w("AssistSounds", "Couldn't choose the phone's speaker")
                 }
                 fun finish() {
                     player.release()
