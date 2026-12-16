@@ -2,16 +2,21 @@ package com.tylermolamphy.classicassistant.assist
 
 import com.tylermolamphy.classicassistant.model.CalendarEvent
 import com.tylermolamphy.classicassistant.network.TickTickTask
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.time.temporal.ChronoUnit
+import java.util.Locale
 import kotlinx.serialization.Serializable
 
 /**
  * What the user asked to add. Dates and times are ISO strings so the item can be stored.
  * An event always has a [date]; without a [startTime] it is all-day. For a task, [date] and
- * [startTime] are when it is due.
+ * [startTime] are when it is due. For an alarm they are when it rings, unless it repeats on
+ * [repeatDays]. A timer only has [seconds]. The [title] of a timer or alarm is blank if it wasn't named.
  */
 @Serializable
 data class SpokenItem(
@@ -22,9 +27,14 @@ data class SpokenItem(
     val endTime: String? = null,
     val endDayOffset: Long = 0,
     val location: String = "",
-    val notes: String = ""
+    val notes: String = "",
+    val seconds: Int? = null,
+    val repeatDays: Set<DayOfWeek> = emptySet()
 ) {
-    enum class Type { EVENT, TASK }
+    enum class Type { EVENT, TASK, TIMER, ALARM }
+
+    /** Timers and alarms are handed to the Clock app, and only make sense right away. */
+    val isForClock: Boolean get() = type == Type.TIMER || type == Type.ALARM
 
     fun toCalendarEvent(description: String): CalendarEvent = CalendarEvent(
         title = title,
@@ -36,6 +46,20 @@ data class SpokenItem(
         isAllDay = startTime == null,
         endDayOffset = endDayOffset
     )
+
+    /** An event that reminds the user at the time of this alarm. */
+    fun alarmAsCalendarEvent(): CalendarEvent {
+        val start = LocalDate.parse(requireNotNull(date)).atTime(LocalTime.parse(requireNotNull(startTime)))
+        val end = start.plusMinutes(15)
+        return CalendarEvent(
+            title = title.ifBlank { "Alarm" },
+            startDate = start.toLocalDate(),
+            startTime = start.toLocalTime(),
+            endTime = end.toLocalTime(),
+            endDayOffset = ChronoUnit.DAYS.between(start.toLocalDate(), end.toLocalDate()),
+            reminderMinutes = 0
+        )
+    }
 
     fun toTask(zone: ZoneId, projectId: String?): TickTickTask {
         val due = date?.let {
@@ -55,10 +79,16 @@ data class SpokenItem(
         )
     }
 
-    /** One-line summary of when it happens, or null for a task with no due date. */
+    /** One-line summary of when it happens or how long it takes, or null for a task with no due date. */
     fun describeWhen(is24Hour: Boolean): String? {
-        val start = date?.let(LocalDate::parse) ?: return null
+        if (type == Type.TIMER) return seconds?.let(::describeDuration)
         val timeFormat = if (is24Hour) TIME_24H else TIME_12H
+        if (repeatDays.isNotEmpty()) {
+            return listOfNotNull(
+                describeDays(repeatDays), startTime?.let { LocalTime.parse(it).format(timeFormat) }
+            ).joinToString(" · ")
+        }
+        val start = date?.let(LocalDate::parse) ?: return null
         val from = startTime?.let { LocalTime.parse(it).format(timeFormat) }
         val to = endTime?.let { LocalTime.parse(it).format(timeFormat) }
         val lastDay = if (endDayOffset > 0) start.plusDays(endDayOffset).format(DATE) else null
@@ -71,7 +101,19 @@ data class SpokenItem(
         }
     }
 
+    private fun describeDuration(seconds: Int): String = listOf(
+        seconds / 3600 to "hour", seconds / 60 % 60 to "minute", seconds % 60 to "second"
+    ).filter { it.first > 0 }.joinToString(" ") { (count, unit) -> if (count == 1) "1 $unit" else "$count ${unit}s" }
+
+    private fun describeDays(days: Set<DayOfWeek>): String = when (days) {
+        DayOfWeek.entries.toSet() -> "Every day"
+        WEEKEND -> "Weekends"
+        DayOfWeek.entries.toSet() - WEEKEND -> "Weekdays"
+        else -> days.sorted().joinToString(", ") { it.getDisplayName(TextStyle.SHORT, Locale.getDefault()) }
+    }
+
     private companion object {
+        val WEEKEND = setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY)
         val TICKTICK_DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssZ")
         val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, MMM d")
         val TIME_12H: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a")

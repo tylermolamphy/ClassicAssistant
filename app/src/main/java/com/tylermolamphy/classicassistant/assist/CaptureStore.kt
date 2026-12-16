@@ -14,7 +14,9 @@ data class Entry(
     /** Set just before a task is sent: it may exist even if no reply was received. */
     val submitted: Boolean = false,
     /** Set once it has been added. */
-    val ref: SavedRef? = null
+    val ref: SavedRef? = null,
+    /** Why it can't be done and won't be retried, or null. Only for timers and alarms. */
+    val rejected: String? = null
 )
 
 /**
@@ -36,7 +38,9 @@ data class Capture(
     @SerialName("item") val legacyItem: SpokenItem? = null,
     @SerialName("taskSubmitted") val legacyTaskSubmitted: Boolean = false
 ) {
-    val unsaved: List<Entry> get() = entries.orEmpty().filter { it.ref == null }
+    val unsaved: List<Entry> get() = entries.orEmpty().filter { it.ref == null && it.rejected == null }
+
+    val rejected: List<Rejected> get() = entries.orEmpty().mapNotNull { entry -> entry.rejected?.let { Rejected(entry.item, it) } }
 
     val spokenAtTime: ZonedDateTime get() = ZonedDateTime.parse(spokenAt)
 }

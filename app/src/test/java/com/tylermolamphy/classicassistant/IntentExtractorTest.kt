@@ -73,6 +73,45 @@ class IntentExtractorTest {
     }
 
     @Test
+    fun `timers have a length and maybe a name`() {
+        for ((duration, seconds, text) in listOf(
+            Triple("00:10:00", 600, "10 minutes"), Triple("00:90:00", 5400, "1 hour 30 minutes"),
+            Triple("00:01:30", 90, "1 minute 30 seconds"), Triple("00:00:45", 45, "45 seconds")
+        )) {
+            val item = parse("type" to "timer", "title" to "", "duration" to duration)
+            assertEquals(Type.TIMER to seconds, item.type to item.seconds)
+            assertEquals(text, item.describeWhen(false))
+        }
+        assertEquals("Pasta", parse("type" to "timer", "title" to " Pasta ", "duration" to "00:09:00").title)
+        assertNull(parse("type" to "timer", "title" to "", "duration" to "").seconds)
+        assertNull(parse("type" to "timer", "title" to "", "duration" to "00:00:00").seconds)
+    }
+
+    @Test
+    fun `alarms ring once or on certain days`() {
+        val once = parse("type" to "alarm", "title" to "", "start_time" to "07:00")
+        assertEquals(Type.ALARM to "07:00", once.type to once.startTime)
+        assertNull("Today must not be assumed, as 7:00 may be tomorrow", once.date)
+
+        val weekdays = parse(
+            "type" to "alarm", "title" to "Work", "start_date" to "2026-12-16", "start_time" to "06:30",
+            "repeat_days" to "MON, TUE,wed,THU,FRI"
+        )
+        assertNull(weekdays.date)
+        assertEquals("Weekdays · 6:30 AM", weekdays.describeWhen(false))
+        val some = parse("type" to "alarm", "title" to "", "start_time" to "09:00", "repeat_days" to "WED,MON")
+        assertEquals("Mon, Wed · 09:00", some.describeWhen(true))
+        assertNull(parse("type" to "alarm", "title" to "").startTime)
+    }
+
+    @Test
+    fun `alarm turned into an event reminds at its start`() {
+        val event = SpokenItem(Type.ALARM, "", "2026-12-18", "23:50").alarmAsCalendarEvent()
+        assertEquals("Alarm" to 0, event.title to event.reminderMinutes)
+        assertEquals(LocalTime.of(0, 5) to LocalDate.of(2026, 12, 19), event.endTime to event.endDate)
+    }
+
+    @Test
     fun `event without any date becomes a task`() {
         assertEquals(Type.TASK, parse("type" to "event", "title" to "Lunch with Sam").type)
     }
@@ -109,6 +148,8 @@ class IntentExtractorTest {
             "{\"title\":\"x\"}",
             "{\"type\":\"reminder\",\"title\":\"x\"}",
             "{\"type\":\"task\",\"title\":\" \"}",
+            "{\"type\":\"timer\",\"duration\":\"ten minutes\"}",
+            "{\"type\":\"alarm\",\"start_time\":\"07:00\",\"repeat_days\":\"SOMEDAY\"}",
             "{\"type\":\"event\",\"title\":\"x\",\"start_date\":\"2026-02-30\"}",
             "{\"type\":\"event\",\"title\":\"x\",\"start_date\":\"2026-12-20\",\"start_time\":\"3pm\"}"
         ).map { bad -> "{\"items\":[{\"type\":\"task\",\"title\":\"fine\"},$bad]}" }

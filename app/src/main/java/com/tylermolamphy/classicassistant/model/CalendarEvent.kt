@@ -12,7 +12,9 @@ data class CalendarEvent(
     val description: String = "",
     val isAllDay: Boolean = false,
     /** Days between [startDate] and the day [endTime] falls on (1 = ends the next day). */
-    val endDayOffset: Long = 0
+    val endDayOffset: Long = 0,
+    /** Minutes before the start to remind the user, or null to leave reminders to the calendar. */
+    val reminderMinutes: Int? = null
 ) {
     val endDate: LocalDate get() = startDate.plusDays(endDayOffset)
 }

@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -54,6 +55,7 @@ class AssistActivity : ComponentActivity() {
                     onUndo = viewModel::undo,
                     onUndoAll = viewModel::undoAll,
                     onEdit = ::edit,
+                    onAddToCalendar = viewModel::addToCalendar,
                     onRetry = viewModel::start,
                     onOpenSettings = { openUnlocked(MainActivity.voiceSettingsIntent(this)) },
                     onClose = ::slideAway,
@@ -107,6 +109,11 @@ class AssistActivity : ComponentActivity() {
                 val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, ref.eventId)
                 openUnlocked(Intent(Intent.ACTION_EDIT).setData(uri), Intent(Intent.ACTION_VIEW).setData(uri))
             }
+            is SavedRef.Clock -> openUnlocked(
+                // Not every Clock app can open its timers
+                Intent(if (ref.isTimer) AlarmClock.ACTION_SHOW_TIMERS else AlarmClock.ACTION_SHOW_ALARMS),
+                Intent(AlarmClock.ACTION_SHOW_ALARMS)
+            )
             is SavedRef.Task -> openUnlocked(
                 Intent(
                     Intent.ACTION_VIEW,

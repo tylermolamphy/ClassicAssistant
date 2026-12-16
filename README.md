@@ -6,7 +6,7 @@ and title from the shared text -- no external services required.
 
 It can also be your phone's digital assistant: hold the power button, say
 "dentist Tuesday at 3" or "buy milk", and it's added to your calendar or
-TickTick. This part is optional and does use online services (see below).
+TickTick. It can also set timers and alarms. This part is optional and does use online services (see below).
 
 ⚠️ This is entirely AI generated code. It works well on my daily device, but be warned that it has not been tested beyond this, and is always subject to breaking changes. Consider yourself warned.
 
@@ -37,6 +37,11 @@ Open the app and tap **Voice assistant** to set it up:
 4. Pick a default calendar on the main screen. Choose one from your Google account if events should sync to Google Calendar.
 
 Speak after the sound. Recording stops when you pause, or when you tap. A wave fills from left to right as your recording is sent, so if it stalls, so has your connection. Ones and zeros mean it was sent and the app is waiting for a reply. You can name several things at once: "do dishes, take out trash, and dentist Tuesday at 3" adds two tasks and an event. The result is shown for a few seconds with **Undo** and **Edit** for each item, plus **Undo all**. The sounds follow your ring volume, so they are off in silent mode. The assistant always uses the phone's own microphone and speaker, even with Bluetooth connected. If you're offline or a service is down, the recording is kept and added later.
+
+**Timers and alarms** go to your phone's Clock app: "set a timer for 10 minutes", "wake me up at 7" or "alarm at 6:30 on weekdays".
+- Alarms for one day can only be set for the next 24 hours, because Android doesn't let apps give the Clock app a date. For later ones you can add a calendar event with a reminder instead.
+- They are never set late: if there's no connection when you ask, you're told instead.
+- Change or cancel them in the Clock app.
 
 **Privacy**
 - Recordings and transcripts are sent to OpenRouter and the companies running the models, restricted to providers that don't collect your data. Tasks are sent to TickTick.

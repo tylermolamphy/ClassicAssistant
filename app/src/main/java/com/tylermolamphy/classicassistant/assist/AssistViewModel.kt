@@ -31,7 +31,8 @@ sealed interface AssistState {
     data class Saved(
         val captureId: String,
         val items: List<SavedRow>,
-        val unsaved: Unsaved? = null
+        val unsaved: Unsaved? = null,
+        val rejected: List<Rejected> = emptyList()
     ) : AssistState
     /** A closing message. [needsSettings] offers a way to fix it, [canRetry] to speak again. */
     data class Message(
@@ -50,7 +51,7 @@ data class SavedRow(val saved: SavedItem, val status: Status = Status.ADDED, val
 class AssistViewModel(application: Application) : AndroidViewModel(application) {
 
     private val store = AssistGraph.captureStore(application)
-    private val processor = AssistGraph.processor(application)
+    private val processor = AssistGraph.processor(application, onScreen = true)
     private val preferences = PreferencesRepository(application)
     private val sounds = AssistSounds(application)
 
@@ -95,10 +96,29 @@ class AssistViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Adds an alarm that couldn't be set to the calendar, with a reminder. */
+    fun addToCalendar(rejected: Rejected) {
+        val shown = _state.value as? AssistState.Saved ?: return
+        // Taken off the card first, so that tapping twice doesn't add it twice
+        if (rejected !in shown.rejected) return
+        updateSaved(shown.captureId) { it.copy(rejected = it.rejected - rejected) }
+        viewModelScope.launch {
+            val saved = try {
+                processor.saveAlarmAsEvent(rejected.item)
+            } catch (e: ServiceException) {
+                updateSaved(shown.captureId) {
+                    it.copy(rejected = it.rejected + rejected.copy(reason = e.message.orEmpty()))
+                }
+                return@launch
+            }
+            updateSaved(shown.captureId) { it.copy(items = it.items + SavedRow(saved)) }
+        }
+    }
+
     private suspend fun remove(captureId: String, refs: List<SavedRef>) {
         val removing = refs.filter { ref ->
             val shown = _state.value as? AssistState.Saved
-            shown?.captureId == captureId &&
+            shown?.captureId == captureId && ref !is SavedRef.Clock &&
                 shown.items.any { it.saved.ref == ref && it.status == SavedRow.Status.ADDED }
         }
         removing.forEach { ref -> updateRow(captureId, ref) { it.copy(status = SavedRow.Status.REMOVING, error = null) } }
@@ -116,7 +136,7 @@ class AssistViewModel(application: Application) : AndroidViewModel(application) 
         }
         _state.update { current ->
             val allGone = current is AssistState.Saved && current.captureId == captureId &&
-                current.unsaved == null && current.items.all { it.status == SavedRow.Status.REMOVED }
+                current.unsaved == null && current.rejected.isEmpty() && current.items.all { it.status == SavedRow.Status.REMOVED }
             if (allGone) AssistState.Message("Removed") else current
         }
     }
@@ -168,18 +188,19 @@ class AssistViewModel(application: Application) : AndroidViewModel(application) 
                 onTranscript = { _state.value = AssistState.Thinking(sent = 1f, transcript = it) },
                 onSaved = { savedSoFar += it }
             )
-        } ?: if (savedSoFar.isEmpty()) {
-            Outcome.Later
-        } else {
-            // Took too long, but part of it was added
-            val left = withContext(Dispatchers.IO) { store.get(capture.id) }?.unsaved?.size ?: 0
-            Outcome.Saved(savedSoFar.toList(), if (left > 0) Unsaved(left, reason = null) else null)
+        } ?: run {
+            val latest = withContext(Dispatchers.IO) { store.get(capture.id) }
+            val rejected = latest?.rejected.orEmpty()
+            if (savedSoFar.isEmpty() && rejected.isEmpty()) return@run Outcome.Later
+            // Took too long, but part of it was handled
+            val left = latest?.unsaved?.size ?: 0
+            Outcome.Saved(savedSoFar.toList(), if (left > 0) Unsaved(left, reason = null) else null, rejected)
         }
         when (outcome) {
             is Outcome.Saved -> {
                 if (outcome.unsaved != null && outcome.unsaved.reason == null) CaptureWorker.enqueue(app, RETRY_DELAY)
-                _state.value = AssistState.Saved(capture.id, outcome.items.map { SavedRow(it) }, outcome.unsaved)
-                sounds.play(if (outcome.unsaved == null) R.raw.assist_success else R.raw.assist_problem)
+                _state.value = AssistState.Saved(capture.id, outcome.items.map { SavedRow(it) }, outcome.unsaved, outcome.rejected)
+                sounds.play(if (outcome.unsaved == null && outcome.rejected.isEmpty()) R.raw.assist_success else R.raw.assist_problem)
             }
             Outcome.Later -> {
                 CaptureWorker.enqueue(app, RETRY_DELAY)

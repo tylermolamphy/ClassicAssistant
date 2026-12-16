@@ -8,6 +8,9 @@ import com.tylermolamphy.classicassistant.network.TickTickTask
 import com.tylermolamphy.classicassistant.validation.InputValidation
 import android.util.Log
 import java.time.Duration
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZonedDateTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -28,17 +31,29 @@ sealed interface SavedRef {
     @Serializable
     @SerialName("task")
     data class Task(val projectId: String, val taskId: String) : SavedRef
+
+    /** A timer or alarm. The Clock app doesn't say which one it made, so it can't be undone. */
+    @Serializable
+    @SerialName("clock")
+    data class Clock(val isTimer: Boolean, val index: Int) : SavedRef
 }
 
 /** [destination] is the name of the calendar or list. */
 data class SavedItem(val item: SpokenItem, val destination: String, val ref: SavedRef)
 
+/** A timer or alarm that couldn't be set. It isn't kept, as it would be too late to retry it. */
+data class Rejected(val item: SpokenItem, val reason: String)
+
 /** Items from the same recording that aren't added yet. They will be retried if [reason] is null. */
 data class Unsaved(val count: Int, val reason: String?)
 
 sealed interface Outcome {
-    /** At least one item was added just now. [unsaved] is set if others weren't. */
-    data class Saved(val items: List<SavedItem>, val unsaved: Unsaved? = null) : Outcome
+    /** At least one item was added or rejected just now. [unsaved] is set if others weren't. */
+    data class Saved(
+        val items: List<SavedItem>,
+        val unsaved: Unsaved? = null,
+        val rejected: List<Rejected> = emptyList()
+    ) : Outcome
     /** The recording had no words, or was already handled elsewhere. */
     data object Nothing : Outcome
     data class NotUnderstood(val transcript: String) : Outcome
@@ -73,7 +88,10 @@ class CaptureProcessor(
     private val events: EventStore,
     private val config: suspend () -> VoiceConfig,
     private val openRouter: (key: String) -> OpenRouterClient,
-    private val tickTick: (token: String) -> TickTickClient
+    private val tickTick: (token: String) -> TickTickClient,
+    /** Null in the background, where timers and alarms can't be set and would be late anyway. */
+    private val clock: ClockApp? = null,
+    private val now: () -> ZonedDateTime = ZonedDateTime::now
 ) {
     /**
      * [onSent] gets the share of the recording sent so far, from 0 to 1, on a network thread.
@@ -101,8 +119,15 @@ class CaptureProcessor(
             when (ref) {
                 is SavedRef.Event -> events.delete(ref.eventId)
                 is SavedRef.Task -> tickTick(requireToken(config())).deleteTask(ref.projectId, ref.taskId)
+                is SavedRef.Clock -> throw blocked("Change it in the Clock app.")
             }
         }
+    }
+
+    /** Adds an alarm that the Clock app can't set to the calendar instead. */
+    suspend fun saveAlarmAsEvent(item: SpokenItem): SavedItem = withContext(NonCancellable) {
+        val (id, calendar) = events.save(item.alarmAsCalendarEvent())
+        SavedItem(item.copy(type = SpokenItem.Type.EVENT, title = item.title.ifBlank { "Alarm" }), calendar, SavedRef.Event(id))
     }
 
     /** Forgets a recording, so that nothing more from it is added. */
@@ -150,12 +175,14 @@ class CaptureProcessor(
         onSaved: (SavedItem) -> Unit
     ): Outcome {
         val progress = Progress(capture)
-        val saved = mutableListOf<SavedItem>()
+        val saved = sortedMapOf<Int, SavedItem>()
+        val rejected = sortedMapOf<Int, Rejected>()
         var failure: ServiceException? = null
         var tickTickDown = false
-        for (index in progress.entries.indices) {
+        // Timers are already running late, so don't let them wait for the network
+        for (index in progress.entries.indices.sortedByDescending { progress.entries[it].item.isForClock }) {
             val entry = progress.entries[index]
-            if (entry.ref != null) continue
+            if (entry.ref != null || entry.rejected != null) continue
             val isTask = entry.item.type == SpokenItem.Type.TASK
             // Don't wait for it again for every task
             if (isTask && tickTickDown) continue
@@ -163,8 +190,12 @@ class CaptureProcessor(
             currentCoroutineContext().ensureActive()
             try {
                 // Not cancellable: stopping between saving and noting it would add it twice
-                saved += withContext(NonCancellable) {
-                    val item = if (isTask) saveTask(index, progress, config) else saveEvent(entry.item, capture)
+                saved[index] = withContext(NonCancellable) {
+                    val item = when (entry.item.type) {
+                        SpokenItem.Type.TASK -> saveTask(index, progress, config)
+                        SpokenItem.Type.EVENT -> saveEvent(entry.item, capture)
+                        SpokenItem.Type.TIMER, SpokenItem.Type.ALARM -> sendToClock(index, entry.item)
+                    }
                     progress.update(index) { it.copy(ref = item.ref) }
                     onSaved(item)
                     item
@@ -173,6 +204,12 @@ class CaptureProcessor(
                 throw e
             } catch (e: Exception) {
                 val error = e.asServiceException()
+                if (entry.item.isForClock) {
+                    val reason = error.message.orEmpty()
+                    progress.update(index) { it.copy(rejected = reason) }
+                    rejected[index] = Rejected(entry.item, reason)
+                    continue
+                }
                 if (isTask && error.retryable) tickTickDown = true
                 // One worth retrying decides what happens to the recording
                 if (failure == null || error.retryable) failure = error
@@ -181,17 +218,19 @@ class CaptureProcessor(
 
         if (failure == null) {
             store.remove(capture.id)
-            return if (saved.isEmpty()) Outcome.Nothing else Outcome.Saved(saved)
+            return if (saved.isEmpty() && rejected.isEmpty()) Outcome.Nothing
+            else Outcome.Saved(saved.values.toList(), rejected = rejected.values.toList())
         }
         val outcome = recordFailure(capture.id, failure)
-        if (saved.isEmpty()) return outcome
+        if (saved.isEmpty() && rejected.isEmpty()) return outcome
         val reason = (outcome as? Outcome.Blocked)?.reason
-        return Outcome.Saved(saved, Unsaved(progress.entries.count { it.ref == null }, reason))
+        return Outcome.Saved(saved.values.toList(), Unsaved(progress.unsavedCount, reason), rejected.values.toList())
     }
 
     /** The entries of a capture, stored again after every change. */
     private inner class Progress(private var capture: Capture) {
         val entries: List<Entry> get() = capture.entries.orEmpty()
+        val unsavedCount: Int get() = capture.unsaved.size
         val spokenAt = capture.spokenAtTime
 
         fun update(index: Int, change: (Entry) -> Entry) {
@@ -228,6 +267,37 @@ class CaptureProcessor(
         )
         val (id, calendar) = events.save(item.toCalendarEvent(description))
         return SavedItem(item, calendar, SavedRef.Event(id))
+    }
+
+    /** Errors thrown here are final: see [Rejected]. */
+    private suspend fun sendToClock(index: Int, item: SpokenItem): SavedItem {
+        val isTimer = item.type == SpokenItem.Type.TIMER
+        if (isTimer && item.seconds == null) throw blocked("Say how long it should run.")
+        if (!isTimer && item.startTime == null) throw blocked("Say what time it should ring.")
+        if (clock == null) throw blocked("There was no connection when you asked. Ask again if you still need it.")
+
+        val done = if (isTimer) {
+            val seconds = requireNotNull(item.seconds)
+            if (seconds > MAX_TIMER_SECONDS) throw blocked("Timers can't be longer than 24 hours.")
+            clock.startTimer(seconds, item.title)
+            item
+        } else {
+            val time = LocalTime.parse(item.startTime)
+            val dated = if (item.repeatDays.isEmpty()) item.copy(date = ringsOn(item, time).toString()) else item
+            clock.setAlarm(time, item.repeatDays, item.title)
+            dated
+        }
+        return SavedItem(done, "Clock", SavedRef.Clock(isTimer, index))
+    }
+
+    /** The day an alarm will ring. The Clock app can't be given a date, only the next time it's [time]. */
+    private fun ringsOn(item: SpokenItem, time: LocalTime): LocalDate {
+        val now = now().toLocalDateTime()
+        val today = now.toLocalDate()
+        val next = if (time.isAfter(now.toLocalTime())) today else today.plusDays(1)
+        val asked = item.date?.let(LocalDate::parse) ?: return next
+        if (asked.isAfter(next)) throw blocked(TOO_FAR_AHEAD)
+        return next
     }
 
     private suspend fun saveTask(index: Int, progress: Progress, config: VoiceConfig): SavedItem {
@@ -270,6 +340,8 @@ class CaptureProcessor(
 
     companion object {
         const val MAX_ATTEMPTS = 12
+        const val TOO_FAR_AHEAD = "The Clock app can only set alarms for the next 24 hours."
+        private const val MAX_TIMER_SECONDS = 24 * 60 * 60
         private val LOCK = Mutex()
     }
 }

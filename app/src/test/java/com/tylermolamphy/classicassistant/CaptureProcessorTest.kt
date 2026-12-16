@@ -3,6 +3,7 @@ package com.tylermolamphy.classicassistant
 import com.tylermolamphy.classicassistant.assist.Capture
 import com.tylermolamphy.classicassistant.assist.CaptureProcessor
 import com.tylermolamphy.classicassistant.assist.CaptureStore
+import com.tylermolamphy.classicassistant.assist.ClockApp
 import com.tylermolamphy.classicassistant.assist.EventStore
 import com.tylermolamphy.classicassistant.assist.Outcome
 import com.tylermolamphy.classicassistant.assist.SavedRef
@@ -11,7 +12,10 @@ import com.tylermolamphy.classicassistant.assist.VoiceConfig
 import com.tylermolamphy.classicassistant.model.CalendarEvent
 import com.tylermolamphy.classicassistant.network.OpenRouterClient
 import com.tylermolamphy.classicassistant.network.TickTickClient
+import java.time.DayOfWeek
 import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineStart
@@ -63,13 +67,27 @@ class CaptureProcessorTest {
     @After
     fun tearDown() = server.shutdown()
 
+    private class FakeClock : ClockApp {
+        val calls = mutableListOf<String>()
+        override suspend fun startTimer(seconds: Int, label: String) { calls += "timer $seconds $label".trim() }
+        override suspend fun setAlarm(time: LocalTime, repeatDays: Set<DayOfWeek>, label: String) {
+            calls += "alarm $time ${repeatDays.joinToString(",")} $label".trim()
+        }
+    }
+
+    /** Null stands for the background, where the Clock app can't be reached. */
+    private var clock: FakeClock? = FakeClock()
+    private val tuesdayEvening = ZonedDateTime.of(2026, 12, 15, 21, 30, 0, 0, ZoneId.of("America/New_York"))
+
     private fun processor(): CaptureProcessor {
         val http = OkHttpClient.Builder()
             .readTimeout(500, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build()
         return CaptureProcessor(
             store, events, { config },
             { OpenRouterClient(http, it, server.url("/or").toString()) },
-            { TickTickClient(http, it, server.url("/tt").toString()) }
+            { TickTickClient(http, it, server.url("/tt").toString()) },
+            clock,
+            { tuesdayEvening }
         )
     }
 
@@ -311,6 +329,95 @@ class CaptureProcessorTest {
         reply("", 500)
         assertTrue(process(capture) is Outcome.Blocked)
         assertNotNull(store.get(capture.id))
+    }
+
+    private fun alarm(time: String, date: String = "", days: String = "") =
+        """{"type":"alarm","title":"","start_time":"$time","start_date":"$date","repeat_days":"$days"}"""
+    private fun timer(duration: String, title: String = "") =
+        """{"type":"timer","title":"$title","duration":"$duration"}"""
+
+    private fun processItems(vararg items: String): Outcome {
+        replyTranscript("set it"); replyItems(*items)
+        return process(capture())
+    }
+
+    @Test
+    fun `timers and alarms go to the Clock app before anything slower`() {
+        replyTranscript("milk, pasta timer, alarm"); replyItems(task, timer("00:10:00", "Pasta"), alarm("07:00"))
+        replyCreated("t1", "Buy milk")
+        val outcome = process(capture())
+        assertEquals(listOf("timer 600 Pasta", "alarm 07:00"), clock!!.calls)
+        assertEquals(
+            listOf(SavedRef.Task("inbox1", "t1"), SavedRef.Clock(true, 1), SavedRef.Clock(false, 2)),
+            outcome.saved.map { it.ref }
+        )
+        assertTrue(store.list().isEmpty())
+    }
+
+    @Test
+    fun `alarms show the day they will really ring`() {
+        // It is Tuesday 21:30
+        for ((alarm, day) in listOf(
+            alarm("07:00") to "2026-12-16",
+            alarm("22:00") to "2026-12-15",
+            alarm("21:30") to "2026-12-16",
+            alarm("07:00", "2026-12-16") to "2026-12-16",
+            // The day was guessed wrong: 7:00 today is over
+            alarm("07:00", "2026-12-15") to "2026-12-16"
+        )) assertEquals(alarm, day, processItems(alarm).saved.single().item.date)
+
+        assertNull(processItems(alarm("06:30", days = "MON,FRI")).saved.single().item.date)
+        assertEquals("alarm 06:30 MONDAY,FRIDAY", clock!!.calls.last())
+    }
+
+    @Test
+    fun `alarm too far ahead is refused instead of ringing on the wrong day`() {
+        for (asked in listOf(alarm("07:00", "2026-12-18"), alarm("22:00", "2026-12-16"))) {
+            val outcome = processItems(asked) as Outcome.Saved
+            assertEquals(CaptureProcessor.TOO_FAR_AHEAD, outcome.rejected.single().reason)
+            assertTrue(outcome.items.isEmpty())
+        }
+        assertTrue(clock!!.calls.isEmpty())
+        assertTrue(store.list().isEmpty())
+
+        val rejected = (processItems(alarm("07:00", "2026-12-18")) as Outcome.Saved).rejected.single()
+        val saved = runBlocking { processor().saveAlarmAsEvent(rejected.item) }
+        assertEquals(SavedRef.Event(1), saved.ref)
+        assertEquals(0, events.saved.single().reminderMinutes)
+    }
+
+    @Test
+    fun `unfinished or impossible requests are explained`() {
+        val outcome = processItems(timer(""), timer("25:00:00"), """{"type":"alarm","title":""}""") as Outcome.Saved
+        assertEquals(
+            listOf("Say how long it should run.", "Timers can't be longer than 24 hours.", "Say what time it should ring."),
+            outcome.rejected.map { it.reason }
+        )
+        assertTrue(clock!!.calls.isEmpty())
+    }
+
+    @Test
+    fun `a timer is never set late`() {
+        val capture = capture()
+        replyTranscript("ten minute timer and buy milk"); reply("", 503)
+        assertEquals(Outcome.Later, process(capture))
+
+        // Retried in the background, where TickTick is still down
+        clock = null
+        replyItems(timer("00:10:00"), task); reply("", 503)
+        val first = process(capture) as Outcome.Saved
+        assertTrue(first.rejected.single().reason.contains("no connection"))
+        assertEquals(Unsaved(1, null), first.unsaved)
+
+        // The timer is neither retried nor reported again
+        clock = FakeClock()
+        requests()
+        reply("""{"tasks":[]}"""); replyCreated("t1", "Buy milk")
+        val second = process(capture) as Outcome.Saved
+        assertEquals(listOf("Buy milk"), second.titles)
+        assertTrue(second.rejected.isEmpty())
+        assertTrue(clock!!.calls.isEmpty())
+        assertTrue(store.list().isEmpty())
     }
 
     @Test
