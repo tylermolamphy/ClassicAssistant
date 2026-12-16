@@ -126,7 +126,7 @@ fun SettingsScreen(
                 )
             } else if (calendars.isEmpty()) {
                 Text(
-                    text = "No calendars found on this device.",
+                    text = "No calendars to add events to on this device.",
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(16.dp)
                 )

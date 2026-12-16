@@ -120,9 +120,12 @@ class CaptureProcessor(
         }
     }
 
-    /** Removes something that was just saved, even if the caller goes away in the meantime. */
+    /**
+     * Removes something that was just saved, even if the caller goes away in the meantime.
+     * Throws [ServiceException] if it can't.
+     */
     suspend fun undo(ref: SavedRef) {
-        withContext(NonCancellable) {
+        uninterrupted("It couldn't be removed.") {
             when (ref) {
                 is SavedRef.Event -> events.delete(ref.eventId)
                 is SavedRef.Task -> tickTick(requireToken(config())).deleteTask(ref.projectId, ref.taskId)
@@ -131,10 +134,24 @@ class CaptureProcessor(
         }
     }
 
-    /** Adds an alarm that the Clock app can't set to the calendar instead. */
-    suspend fun saveAlarmAsEvent(item: SpokenItem): SavedItem = withContext(NonCancellable) {
+    /** Adds an alarm that the Clock app can't set to the calendar instead. Throws [ServiceException] if it can't. */
+    suspend fun saveAlarmAsEvent(item: SpokenItem): SavedItem = uninterrupted("It couldn't be added to the calendar.") {
         val (id, calendar) = events.save(item.alarmAsCalendarEvent())
         SavedItem(item.copy(type = SpokenItem.Type.EVENT, title = item.title.ifBlank { "Alarm" }), calendar, SavedRef.Event(id))
+    }
+
+    /** Any unexpected error, such as one from the calendar, becomes a [ServiceException] saying [failed]. */
+    private suspend fun <T> uninterrupted(failed: String, block: suspend () -> T): T = withContext(NonCancellable) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ServiceException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("CaptureProcessor", failed, e)
+            throw ServiceException(failed, retryable = false, cause = e)
+        }
     }
 
     /** Forgets a recording, so that nothing more from it is added. */

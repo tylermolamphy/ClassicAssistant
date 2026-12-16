@@ -34,8 +34,12 @@ fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
     .callTimeout(30, TimeUnit.SECONDS)
     .build()
 
-/** Runs [request] and returns the response body, or throws [ServiceException]. */
-internal suspend fun OkHttpClient.send(service: String, request: Request): String =
+/** Runs [request] and returns the response body, or throws [ServiceException], made by [error] from the code and body. */
+internal suspend fun OkHttpClient.send(
+    service: String,
+    request: Request,
+    error: (code: Int, body: String) -> ServiceException = { code, _ -> httpError(service, code) }
+): String =
     suspendCancellableCoroutine { continuation ->
         val call = newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
@@ -50,7 +54,7 @@ internal suspend fun OkHttpClient.send(service: String, request: Request): Strin
                 val result = runCatching {
                     response.use {
                         val body = it.body?.string().orEmpty()
-                        if (!it.isSuccessful) throw httpError(service, it.code)
+                        if (!it.isSuccessful) throw error(it.code, body)
                         body
                     }
                 }

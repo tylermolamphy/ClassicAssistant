@@ -28,7 +28,7 @@ class OpenRouterClient(
      * [onSent] gets the share of the request sent so far, from 0 to 1, on a network thread.
      */
     suspend fun transcribe(wav: ByteArray, model: String, onSent: (Float) -> Unit = {}): String {
-        val reply = post("audio/transcriptions", buildJsonObject {
+        val reply = post("audio/transcriptions", model, buildJsonObject {
             put("model", model)
             putJsonObject("input_audio") {
                 put("data", Base64.getEncoder().encodeToString(wav))
@@ -47,7 +47,7 @@ class OpenRouterClient(
         schemaName: String,
         schema: JsonObject
     ): String {
-        val reply = post("chat/completions", buildJsonObject {
+        val reply = post("chat/completions", model, buildJsonObject {
             put("model", model)
             putJsonArray("messages") {
                 addJsonObject { put("role", "system"); put("content", system) }
@@ -76,9 +76,14 @@ class OpenRouterClient(
         http.send(SERVICE, request("key").get().build())
     }
 
-    private suspend fun post(path: String, json: JsonObject, onSent: (Float) -> Unit = {}): JsonObject {
+    private suspend fun post(
+        path: String,
+        model: String,
+        json: JsonObject,
+        onSent: (Float) -> Unit = {}
+    ): JsonObject {
         val body = ProgressRequestBody(json.toString().encodeToByteArray(), JSON_MEDIA_TYPE, onSent)
-        val text = http.send(SERVICE, request(path).post(body).build())
+        val text = http.send(SERVICE, request(path).post(body).build()) { code, reply -> error(code, reply, model) }
         val reply = try {
             ServiceJson.parseToJsonElement(text).jsonObject
         } catch (e: SerializationException) {
@@ -88,10 +93,18 @@ class OpenRouterClient(
         }
         // Provider failures can arrive as an error object with HTTP status 200
         (reply["error"] as? JsonObject)?.let { error ->
-            throw httpError(SERVICE, (error["code"] as? JsonPrimitive)?.intOrNull ?: 500)
+            throw error((error["code"] as? JsonPrimitive)?.intOrNull ?: 500, error.toString(), model)
         }
         return reply
     }
+
+    /** Models get retired: that is error 404, or 400 for a name that OpenRouter doesn't know. */
+    private fun error(code: Int, reply: String, model: String): ServiceException =
+        if (code == 404 || code == 400 && "valid model" in reply) {
+            ServiceException("$SERVICE can't use the model $model. Change it under Models in Settings.", retryable = false)
+        } else {
+            httpError(SERVICE, code)
+        }
 
     private fun request(path: String) = Request.Builder()
         .url("$baseUrl/$path")

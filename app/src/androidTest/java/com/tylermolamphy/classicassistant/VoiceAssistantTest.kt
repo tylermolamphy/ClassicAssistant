@@ -463,9 +463,11 @@ class VoiceAssistantTest {
         launch().use {
             waitForText("9 items added")
             compose.onNodeWithText("Undo all").assertIsDisplayed().performClick()
+            // Each row says this once it is removed, so the first one doesn't mean that all are
             waitForText("Removed")
-            assertEquals(8, requests.count { it.startsWith("DELETE") })
-            assertTrue(eventTitles().isEmpty())
+            compose.waitUntil(10_000) {
+                requests.count { it.startsWith("DELETE") } == 8 && eventTitles().isEmpty()
+            }
         }
     }
 

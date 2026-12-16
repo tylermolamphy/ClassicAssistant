@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 
 class CalendarRepository(private val contentResolver: ContentResolver) {
 
+    /** Visible calendars that events can be added to, so not e.g. public holidays. */
     suspend fun getCalendars(): List<CalendarInfo> = withContext(Dispatchers.IO) {
         val calendars = mutableListOf<CalendarInfo>()
         val projection = arrayOf(
@@ -24,8 +25,8 @@ class CalendarRepository(private val contentResolver: ContentResolver) {
         val cursor = contentResolver.query(
             CalendarContract.Calendars.CONTENT_URI,
             projection,
-            "${CalendarContract.Calendars.VISIBLE} = 1",
-            null,
+            "${CalendarContract.Calendars.VISIBLE} = 1 AND ${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ?",
+            arrayOf("${CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR}"),
             "${CalendarContract.Calendars.CALENDAR_DISPLAY_NAME} ASC"
         )
         cursor?.use {
@@ -43,17 +44,29 @@ class CalendarRepository(private val contentResolver: ContentResolver) {
         calendars
     }
 
-    suspend fun calendarExists(calendarId: Long): Boolean = getCalendarName(calendarId) != null
+    suspend fun canAddTo(calendarId: Long): Boolean = getCalendarName(calendarId) != null
 
-    /** Display name of the calendar, or null if it is not on this device. */
+    /**
+     * Display name of the calendar, or null if it is not on this device or is read-only. Android
+     * accepts events for a read-only calendar, but they would never sync.
+     */
     suspend fun getCalendarName(calendarId: Long): String? = withContext(Dispatchers.IO) {
         contentResolver.query(
             ContentUris.withAppendedId(CalendarContract.Calendars.CONTENT_URI, calendarId),
-            arrayOf(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME),
+            arrayOf(
+                CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+                CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL
+            ),
             null,
             null,
             null
-        )?.use { if (it.moveToFirst()) it.getString(0).orEmpty() else null }
+        )?.use {
+            if (it.moveToFirst() && it.getInt(1) >= CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR) {
+                it.getString(0).orEmpty()
+            } else {
+                null
+            }
+        }
     }
 
     /** Returns false if the event was already gone. */
