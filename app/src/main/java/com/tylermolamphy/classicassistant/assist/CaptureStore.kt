@@ -13,6 +13,11 @@ data class Entry(
     val item: SpokenItem,
     /** Set just before a task is sent: it may exist even if no reply was received. */
     val submitted: Boolean = false,
+    /**
+     * Set just before an event is saved, to the newest event id at the time: if this was interrupted,
+     * the event may exist with a higher id.
+     */
+    val eventsBefore: Long? = null,
     /** Set once it has been added. */
     val ref: SavedRef? = null,
     /** Why it can't be done and won't be retried, or null. Only for timers and alarms. */

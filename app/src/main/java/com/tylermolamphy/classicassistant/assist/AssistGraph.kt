@@ -67,15 +67,31 @@ private class DeviceCalendar(
     private val calendars = CalendarRepository(context.contentResolver)
 
     override suspend fun save(event: CalendarEvent): Pair<Long, String> {
-        if (!context.hasCalendarPermission()) {
-            throw ServiceException("Allow calendar access in Settings to save events.", retryable = false)
-        }
+        requirePermission()
         val calendarId = preferences.selectedCalendarId.first()
         val name = calendarId?.let { calendars.getCalendarName(it) }
             ?: throw ServiceException("Choose a calendar in Settings to save events.", retryable = false)
         val eventId = calendars.insertEvent(calendarId, event)
             ?: throw ServiceException("The calendar didn't accept the event.", retryable = true)
         return eventId to name
+    }
+
+    override suspend fun newestId(): Long {
+        requirePermission()
+        return calendars.newestEventId()
+            ?: throw ServiceException("The calendar couldn't be read.", retryable = true)
+    }
+
+    override suspend fun find(event: CalendarEvent, afterId: Long, except: Set<Long>): Pair<Long, String>? {
+        requirePermission()
+        val (eventId, calendarId) = calendars.findEvent(event, afterId, except) ?: return null
+        return eventId to calendars.getCalendarName(calendarId).orEmpty()
+    }
+
+    private fun requirePermission() {
+        if (!context.hasCalendarPermission()) {
+            throw ServiceException("Allow calendar access in Settings to save events.", retryable = false)
+        }
     }
 
     override suspend fun delete(eventId: Long): Boolean = calendars.deleteEvent(eventId)

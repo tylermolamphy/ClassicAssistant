@@ -54,6 +54,7 @@ class AssistViewModel(application: Application) : AndroidViewModel(application) 
     private val processor = AssistGraph.processor(application, onScreen = true)
     private val preferences = PreferencesRepository(application)
     private val sounds = AssistSounds(application)
+    private val music = SpeakerMusic(application)
 
     private val _state = MutableStateFlow<AssistState>(AssistState.Starting)
     val state: StateFlow<AssistState> = _state.asStateFlow()
@@ -71,7 +72,7 @@ class AssistViewModel(application: Application) : AndroidViewModel(application) 
         stopRequested = false
         _level.value = 0f
         _state.value = AssistState.Starting
-        job = viewModelScope.launch { listenAndSave() }
+        job = viewModelScope.launch { music.pausedDuring { listenAndSave() } }
     }
 
     /** The user tapped to say they're done. */

@@ -63,6 +63,48 @@ class CalendarRepository(private val contentResolver: ContentResolver) {
         ) > 0
     }
 
+    /** The highest event id on this device, or 0 if there are no events. Null if it can't be read. */
+    suspend fun newestEventId(): Long? = withContext(Dispatchers.IO) {
+        contentResolver.query(
+            CalendarContract.Events.CONTENT_URI,
+            arrayOf(CalendarContract.Events._ID),
+            null,
+            null,
+            "${CalendarContract.Events._ID} DESC"
+        )?.use { if (it.moveToFirst()) it.getLong(0) else 0 }
+    }
+
+    /**
+     * Event and calendar id of an event with the title and start of [event] that was added after
+     * [afterId] and isn't in [except], or null if there is none. It can be in any calendar, as
+     * the default may have changed since.
+     */
+    suspend fun findEvent(event: CalendarEvent, afterId: Long, except: Set<Long>): Pair<Long, Long>? =
+        withContext(Dispatchers.IO) {
+            contentResolver.query(
+                CalendarContract.Events.CONTENT_URI,
+                arrayOf(CalendarContract.Events._ID, CalendarContract.Events.CALENDAR_ID),
+                "${CalendarContract.Events._ID} > ? AND ${CalendarContract.Events.TITLE} = ? AND " +
+                    "${CalendarContract.Events.DTSTART} = ? AND ${CalendarContract.Events.ALL_DAY} = ? AND " +
+                    "${CalendarContract.Events.DELETED} = 0",
+                arrayOf("$afterId", event.title, "${startMillis(event)}", if (event.isAllDay) "1" else "0"),
+                "${CalendarContract.Events._ID} ASC"
+            )?.use { cursor ->
+                generateSequence { if (cursor.moveToNext()) cursor.getLong(0) to cursor.getLong(1) else null }
+                    .firstOrNull { it.first !in except }
+            }
+        }
+
+    /** All-day events start at midnight UTC, others in the phone's time zone. */
+    private fun startMillis(event: CalendarEvent): Long {
+        val start = if (event.isAllDay) {
+            event.startDate.atStartOfDay(ZoneId.of("UTC"))
+        } else {
+            event.startDate.atTime(event.startTime!!).atZone(ZoneId.systemDefault())
+        }
+        return start.toInstant().toEpochMilli()
+    }
+
     suspend fun insertEvent(calendarId: Long, event: CalendarEvent): Long? = withContext(Dispatchers.IO) {
         val timeZone = TimeZone.getDefault().id
         val zoneId = ZoneId.systemDefault()
@@ -75,16 +117,14 @@ class CalendarRepository(private val contentResolver: ContentResolver) {
             if (event.isAllDay) {
                 put(CalendarContract.Events.ALL_DAY, 1)
                 // All-day events run from midnight UTC to midnight UTC after the last day
-                val utc = ZoneId.of("UTC")
-                val start = event.startDate.atStartOfDay(utc)
-                val end   = event.endDate.plusDays(1).atStartOfDay(utc)
-                put(CalendarContract.Events.DTSTART, start.toInstant().toEpochMilli())
+                val end = event.endDate.plusDays(1).atStartOfDay(ZoneId.of("UTC"))
+                put(CalendarContract.Events.DTSTART, startMillis(event))
                 put(CalendarContract.Events.DTEND, end.toInstant().toEpochMilli())
                 put(CalendarContract.Events.EVENT_TIMEZONE, "UTC")
             } else {
                 val start = event.startDate.atTime(event.startTime!!)
                 val end   = event.endTime?.let { event.endDate.atTime(it) } ?: start.plusHours(1)
-                put(CalendarContract.Events.DTSTART, start.atZone(zoneId).toInstant().toEpochMilli())
+                put(CalendarContract.Events.DTSTART, startMillis(event))
                 put(CalendarContract.Events.DTEND, end.atZone(zoneId).toInstant().toEpochMilli())
             }
 

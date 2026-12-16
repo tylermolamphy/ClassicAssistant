@@ -389,7 +389,7 @@ jobs:
           retention-days: 7
 
       - name: Push screenshots to ci-screenshots branch
-        if: "!cancelled() && hashFiles('screenshot_settings.png') != ''"
+        if: "!cancelled() && github.event_name == 'pull_request' && hashFiles('screenshot_settings.png') != ''"
         run: |
           PR_NUM=${{ github.event.pull_request.number }}
           PR_DIR="pr-${PR_NUM}"
