@@ -70,7 +70,8 @@ data class VoiceConfig(
     val tickTickToken: String?,
     /** Null means the inbox. */
     val tickTickProjectId: String?,
-    val tickTickProjectName: String
+    val tickTickProjectName: String,
+    val corrections: List<WordCorrection> = emptyList()
 )
 
 interface EventStore {
@@ -170,7 +171,9 @@ class CaptureProcessor(
         }
 
         val transcript = capture.transcript
-            ?: client.transcribe(store.readAudio(capture.id), config.speechModel, onSent).also {
+            ?: config.corrections.applyTo(
+                client.transcribe(store.readAudio(capture.id), config.speechModel, onSent)
+            ).also {
                 capture = capture.copy(transcript = it)
                 store.update(capture)
             }

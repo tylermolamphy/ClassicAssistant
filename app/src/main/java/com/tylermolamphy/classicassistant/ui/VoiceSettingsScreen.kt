@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -39,24 +40,32 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tylermolamphy.classicassistant.assist.Capture
+import com.tylermolamphy.classicassistant.assist.WordCorrection
 import com.tylermolamphy.classicassistant.data.PreferencesRepository
 import com.tylermolamphy.classicassistant.network.TickTickProject
+import com.tylermolamphy.classicassistant.viewmodel.CorrectionRow
 import com.tylermolamphy.classicassistant.viewmodel.KeyCheck
 import com.tylermolamphy.classicassistant.viewmodel.VoiceSettingsViewModel
 import java.time.format.DateTimeFormatter
@@ -194,6 +203,13 @@ fun VoiceSettingsScreen(
                 )
             }
 
+            viewModel.corrections?.let { rows ->
+                HorizontalDivider()
+                CorrectionsSection(
+                    rows, viewModel::addCorrection, viewModel::editCorrection, viewModel::removeCorrection
+                )
+            }
+
             config?.let { current ->
                 HorizontalDivider()
                 ModelSection(current.speechModel, current.textModel, viewModel::saveModels)
@@ -309,6 +325,77 @@ private fun ProjectPicker(
         }
     }
 }
+
+@Composable
+private fun CorrectionsSection(
+    rows: List<CorrectionRow>,
+    onAdd: () -> Int,
+    onEdit: (Int, WordCorrection) -> Unit,
+    onRemove: (Int) -> Unit
+) {
+    var justAdded by remember { mutableStateOf<Int?>(null) }
+    SectionTitle("Word corrections")
+    Text(
+        "For words that are often misheard, such as “mosh pit” when you say “Mazda”. " +
+            "Each one is replaced before anything is added.",
+        style = MaterialTheme.typography.bodyMedium
+    )
+    rows.forEach { (id, correction) ->
+        key(id) {
+            val focus = remember { FocusRequester() }
+            LaunchedEffect(Unit) {
+                if (justAdded == id) {
+                    justAdded = null
+                    focus.requestFocus()
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CorrectionField(
+                    value = correction.word,
+                    onValueChange = { onEdit(id, correction.copy(word = it)) },
+                    label = "Word",
+                    imeAction = ImeAction.Next,
+                    modifier = Modifier.weight(1f).focusRequester(focus)
+                )
+                CorrectionField(
+                    value = correction.replacement,
+                    onValueChange = { onEdit(id, correction.copy(replacement = it)) },
+                    label = "Replacement",
+                    imeAction = ImeAction.Done,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = { onRemove(id) }) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Remove ${correction.word.ifBlank { "empty correction" }}"
+                    )
+                }
+            }
+        }
+    }
+    OutlinedButton(onClick = { justAdded = onAdd() }) { Text("Add a word") }
+}
+
+@Composable
+private fun CorrectionField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    imeAction: ImeAction,
+    modifier: Modifier
+) = OutlinedTextField(
+    value = value,
+    onValueChange = onValueChange,
+    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+    singleLine = true,
+    // Misheard words are just what the keyboard would want to change
+    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = imeAction),
+    modifier = modifier
+)
 
 @Composable
 private fun ModelSection(speechModel: String, textModel: String, onSave: (String, String) -> Unit) {
