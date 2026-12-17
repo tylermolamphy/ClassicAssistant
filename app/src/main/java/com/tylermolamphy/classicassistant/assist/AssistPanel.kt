@@ -471,7 +471,7 @@ private fun ListeningContent(level: StateFlow<Float>, isListening: Boolean) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Title("Listening…")
-        Detail("Tap when you're done")
+        Detail("Tap or press volume up when you're done. Volume down cancels.")
     }
 }
 

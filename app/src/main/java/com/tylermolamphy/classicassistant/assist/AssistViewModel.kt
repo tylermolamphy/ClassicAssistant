@@ -80,6 +80,21 @@ class AssistViewModel(application: Application) : AndroidViewModel(application) 
         stopRequested = true
     }
 
+    /** Like [finishSpeaking], but returns false and does nothing if it isn't listening. */
+    fun finishListening(): Boolean {
+        if (_state.value != AssistState.Listening) return false
+        finishSpeaking()
+        return true
+    }
+
+    /** Throws away what is being said. Returns false and does nothing if it isn't listening. */
+    fun cancelListening(): Boolean {
+        if (_state.value != AssistState.Listening) return false
+        // Nothing is stored until listening ends
+        job?.cancel()
+        return true
+    }
+
     fun undo(ref: SavedRef) {
         val shown = _state.value as? AssistState.Saved ?: return
         viewModelScope.launch { remove(shown.captureId, listOf(ref)) }

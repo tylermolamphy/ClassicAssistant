@@ -9,6 +9,8 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.AlarmClock
 import android.provider.CalendarContract
+import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -37,6 +39,8 @@ class AssistActivity : ComponentActivity() {
     private var closeJob: Job? = null
     private var startOnResume = false
     private var panelVisible by mutableStateOf(true)
+    /** Volume buttons pressed while listening, which mustn't change the volume when they're let go. */
+    private val heldVolumeKeys = mutableSetOf<Int>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -95,6 +99,37 @@ class AssistActivity : ComponentActivity() {
             close()
         }
     }
+
+    /**
+     * While listening, volume up finishes and volume down cancels, so that it can be used with
+     * gloves. The volume doesn't change then. At other times the buttons work as usual.
+     */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
+            return super.onKeyDown(keyCode, event)
+        }
+        // Held down, it repeats
+        if (keyCode in heldVolumeKeys) return true
+        val handled = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            viewModel.finishListening()
+        } else {
+            viewModel.cancelListening().also { if (it) slideAway() }
+        }
+        if (!handled) return super.onKeyDown(keyCode, event)
+        heldVolumeKeys += keyCode
+        // Felt through gloves
+        window.decorView.performHapticFeedback(
+            when {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> HapticFeedbackConstants.VIRTUAL_KEY
+                keyCode == KeyEvent.KEYCODE_VOLUME_UP -> HapticFeedbackConstants.CONFIRM
+                else -> HapticFeedbackConstants.REJECT
+            }
+        )
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        heldVolumeKeys.remove(keyCode) || super.onKeyUp(keyCode, event)
 
     /** Closes the screen once the panel has slid out. */
     private fun slideAway() {

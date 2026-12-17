@@ -8,10 +8,13 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.view.KeyEvent
 import android.media.AudioTrack
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.CalendarContract
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -169,7 +172,7 @@ class VoiceAssistantTest {
             object : VoiceRecorder {
                 override suspend fun record(onLevel: (Float) -> Unit, stopRequested: () -> Boolean): ByteArray? {
                     delay(300)
-                    while (recordGate.count > 0) delay(20)
+                    while (recordGate.count > 0 && !stopRequested()) delay(20)
                     return recording
                 }
             }
@@ -642,6 +645,96 @@ class VoiceAssistantTest {
                 done = { compose.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty() && --framesLeft == 0 }
             ) { heights += panelHeight() }
             heights.forEach { assertEquals("$heights", waiting, it, 8f) }
+        }
+    }
+
+    private val audio = context.getSystemService(AudioManager::class.java)
+    private val streams = listOf(
+        AudioManager.STREAM_MUSIC, AudioManager.STREAM_RING, AudioManager.STREAM_NOTIFICATION,
+        AudioManager.STREAM_ALARM, AudioManager.STREAM_SYSTEM, AudioManager.STREAM_VOICE_CALL
+    )
+    private fun volumes() = streams.map { audio.getStreamVolume(it) }
+    private fun press(keyCode: Int) = InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(keyCode)
+
+    /** Puts back any volume that a test changed. */
+    private fun restore(volumes: List<Int>) = streams.zip(volumes).forEach { (stream, volume) ->
+        runCatching { if (audio.getStreamVolume(stream) != volume) audio.setStreamVolume(stream, volume, 0) }
+    }
+
+    /** Whether the system's volume slider is on screen. A first press often only shows it. */
+    private fun volumeSliderShown(): Boolean {
+        val windows = shell("dumpsys window windows")
+        return windows.split("  Window #").any { "VolumeDialog" in it.substringBefore('\n') && "isVisible=true" in it }
+    }
+
+    private fun shell(command: String): String = InstrumentationRegistry.getInstrumentation().uiAutomation
+        .executeShellCommand(command)
+        .let { ParcelFileDescriptor.AutoCloseInputStream(it).bufferedReader().readText() }
+
+    /** Keys go to the window with focus, which a system dialog could have taken. */
+    private fun waitForFocus(scenario: ActivityScenario<AssistActivity>) {
+        try {
+            compose.waitUntil(10_000) { var focused = false; scenario.onActivity { focused = it.hasWindowFocus() }; focused }
+        } catch (e: ComposeTimeoutException) {
+            throw AssertionError("Never had focus: " + shell("dumpsys window").lines().filter { "mCurrentFocus" in it || "mFocusedApp" in it }, e)
+        }
+    }
+
+    /** Presses [keyCode] while listening, and checks that neither the volume nor its slider changes. */
+    private fun pressWhileListening(keyCode: Int, afterwards: (ActivityScenario<AssistActivity>) -> Unit) {
+        items = listOf(dentist())
+        recordGate = CountDownLatch(1)
+        val before = volumes()
+        try {
+            launch().use { scenario ->
+                compose.waitUntil(10_000) { compose.onAllNodesWithText("Listening…").fetchSemanticsNodes().isNotEmpty() }
+                compose.waitUntil(10_000) { !volumeSliderShown() }
+                // Keys go to the window with focus, which a system dialog could have taken
+                waitForFocus(scenario)
+                press(keyCode)
+                afterwards(scenario)
+                // It takes a moment to appear
+                Thread.sleep(700)
+                assertFalse("The volume slider appeared", volumeSliderShown())
+                assertEquals(before, volumes())
+            }
+        } finally {
+            restore(before)
+        }
+    }
+
+    @Test
+    fun volumeUp_finishesListening_withoutChangingTheVolume() =
+        pressWhileListening(KeyEvent.KEYCODE_VOLUME_UP) {
+            waitForText("Event added to Voice Test")
+            assertEquals(listOf("Dentist"), eventTitles())
+        }
+
+    @Test
+    fun volumeDown_cancelsListening_withoutChangingTheVolume() {
+        pressWhileListening(KeyEvent.KEYCODE_VOLUME_DOWN) { scenario ->
+            compose.waitUntil(10_000) { scenario.state == Lifecycle.State.DESTROYED }
+        }
+        assertTrue(requests.toString(), requests.isEmpty())
+        assertTrue(eventTitles().isEmpty())
+        assertTrue(AssistGraph.captureStore(context).list().isEmpty())
+    }
+
+    /** Also shows that the tests above would notice a press that got through. */
+    @Test
+    fun volumeButtons_workAsUsual_whenNotListening() {
+        items = listOf(dentist())
+        val before = volumes()
+        try {
+            launch().use { scenario ->
+                waitForText("Event added to Voice Test")
+                compose.waitUntil(10_000) { !volumeSliderShown() }
+                waitForFocus(scenario)
+                press(KeyEvent.KEYCODE_VOLUME_DOWN)
+                compose.waitUntil(5_000) { volumeSliderShown() }
+            }
+        } finally {
+            restore(before)
         }
     }
 
