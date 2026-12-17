@@ -5,12 +5,16 @@ import android.app.Application
 import android.app.role.RoleManager
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.tylermolamphy.classicassistant.assist.AssistGraph
 import com.tylermolamphy.classicassistant.assist.Capture
 import com.tylermolamphy.classicassistant.assist.CaptureWorker
 import com.tylermolamphy.classicassistant.assist.VoiceConfig
+import com.tylermolamphy.classicassistant.assist.WordCorrection
 import com.tylermolamphy.classicassistant.assist.hasCalendarPermission
 import com.tylermolamphy.classicassistant.assist.hasPermission
 import com.tylermolamphy.classicassistant.data.CalendarRepository
@@ -18,6 +22,7 @@ import com.tylermolamphy.classicassistant.data.PreferencesRepository
 import com.tylermolamphy.classicassistant.network.ServiceException
 import com.tylermolamphy.classicassistant.network.TickTickProject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +42,9 @@ data class SetupStatus(
     /** Name of the chosen calendar, or null if none is usable. */
     val calendar: String? = null
 )
+
+/** A row of the word corrections. [id] stays the same while it's edited. */
+data class CorrectionRow(val id: Int, val correction: WordCorrection)
 
 /** Progress and result of checking a key with its service. */
 sealed interface KeyCheck {
@@ -69,6 +77,39 @@ class VoiceSettingsViewModel(application: Application) : AndroidViewModel(applic
 
     private val _projects = MutableStateFlow<List<TickTickProject>>(emptyList())
     val projects: StateFlow<List<TickTickProject>> = _projects.asStateFlow()
+
+    /** Null until loaded. Every change is saved right away. Compose state, so that typing never lags behind. */
+    var corrections by mutableStateOf<List<CorrectionRow>?>(null)
+        private set
+    private var nextCorrectionId = 0
+
+    init {
+        viewModelScope.launch {
+            corrections = preferences.wordCorrections.first().map { CorrectionRow(nextCorrectionId++, it) }
+        }
+    }
+
+    /** Returns the id of the new, empty row. */
+    fun addCorrection(): Int {
+        val row = CorrectionRow(nextCorrectionId++, WordCorrection())
+        changeCorrections { it + row }
+        return row.id
+    }
+
+    fun editCorrection(id: Int, correction: WordCorrection) =
+        changeCorrections { rows -> rows.map { if (it.id == id) it.copy(correction = correction) else it } }
+
+    fun removeCorrection(id: Int) = changeCorrections { rows -> rows.filterNot { it.id == id } }
+
+    private fun changeCorrections(change: (List<CorrectionRow>) -> List<CorrectionRow>) {
+        corrections = change(corrections ?: return)
+        viewModelScope.launch {
+            // Leaving the screen right after typing mustn't lose the last change
+            withContext(NonCancellable) {
+                preferences.setWordCorrections { corrections.orEmpty().map { it.correction } }
+            }
+        }
+    }
 
     /** Call when the screen is shown: these can all change while the user is elsewhere. */
     fun refresh() {

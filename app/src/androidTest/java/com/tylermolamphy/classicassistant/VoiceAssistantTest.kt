@@ -14,6 +14,7 @@ import android.provider.CalendarContract
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isNotDisplayed
@@ -25,6 +26,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -43,6 +45,8 @@ import com.tylermolamphy.classicassistant.assist.Outcome
 import com.tylermolamphy.classicassistant.assist.SavedRef
 import com.tylermolamphy.classicassistant.assist.SpokenItem
 import com.tylermolamphy.classicassistant.assist.VoiceRecorder
+import com.tylermolamphy.classicassistant.assist.WordCorrection
+import com.tylermolamphy.classicassistant.assist.applyTo
 import com.tylermolamphy.classicassistant.data.CalendarRepository
 import com.tylermolamphy.classicassistant.data.PreferencesRepository
 import com.tylermolamphy.classicassistant.network.defaultHttpClient
@@ -101,6 +105,9 @@ class VoiceAssistantTest {
     @Volatile private var replyGate = CountDownLatch(0)
     private val taskCount = java.util.concurrent.atomic.AtomicInteger()
     @Volatile private var recording: ByteArray? = byteArrayOf(1, 2, 3)
+    @Volatile private var heard = "what I said"
+    /** What the text model was last asked to understand. */
+    @Volatile private var understood = ""
     private val requests = java.util.Collections.synchronizedList(mutableListOf<String>())
 
     private val fakeServices = Interceptor { chain ->
@@ -113,8 +120,12 @@ class VoiceAssistantTest {
             request.body!!.writeTo(Buffer())
             replyGate.await(10, TimeUnit.SECONDS)
         }
+        if (request.url.encodedPath.endsWith("/chat/completions")) {
+            val sent = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            understood = JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content")
+        }
         val body = when {
-            request.url.encodedPath.endsWith("/audio/transcriptions") -> """{"text":"what I said"}"""
+            request.url.encodedPath.endsWith("/audio/transcriptions") -> JSONObject().put("text", heard).toString()
             request.url.encodedPath.endsWith("/chat/completions") -> JSONObject().put(
                 "choices",
                 JSONArray().put(JSONObject().put("message", JSONObject().put("content", JSONObject().put("items", JSONArray(items)).toString())))
@@ -145,6 +156,7 @@ class VoiceAssistantTest {
             preferences.setSelectedCalendarId(calendarId)
             preferences.setOpenRouterKey("test-key")
             preferences.setTickTickToken("test-token")
+            preferences.setWordCorrections { emptyList() }
         }
         AssistGraph.httpClient = OkHttpClient.Builder().addInterceptor(fakeServices).build()
         AssistGraph.recorderFactory = {
@@ -179,6 +191,7 @@ class VoiceAssistantTest {
         runBlocking {
             preferences.setOpenRouterKey(null)
             preferences.setTickTickToken(null)
+            preferences.setWordCorrections { emptyList() }
         }
     }
 
@@ -586,6 +599,59 @@ class VoiceAssistantTest {
         assertEquals("sk-or-secret", runBlocking { preferences.voiceConfig.first() }.openRouterKey)
         val stored = context.filesDir.resolve("datastore/settings.preferences_pb").readBytes().decodeToString()
         assertFalse("Key must not be stored in plain text", "sk-or-secret" in stored)
+    }
+
+    @Test
+    fun wordCorrections_areSavedAndUsed() {
+        ActivityScenario.launch<MainActivity>(MainActivity.voiceSettingsIntent(context)).use {
+            waitForText("Add a word")
+            compose.onNodeWithText("Add a word").performScrollTo().performClick()
+            compose.onNodeWithText("Word").performScrollTo().assertIsFocused().performTextInput("mosh pit")
+            compose.onNodeWithText("Replacement").performTextInput("Mazda")
+            compose.onNodeWithText("Add a word").performScrollTo().performClick()
+            compose.onAllNodesWithText("Word")[1].performTextInput("half filled in")
+        }
+        ActivityScenario.launch<MainActivity>(MainActivity.voiceSettingsIntent(context)).use {
+            waitForText("mosh pit")
+            compose.onNodeWithText("Mazda").assertExists()
+            compose.onNodeWithText("half filled in").assertExists()
+        }
+
+        heard = "Wash the Mosh pit, half filled in"
+        items = listOf(dentist())
+        launch().use {
+            waitForText("Event added to Voice Test")
+            assertEquals("Wash the Mazda, half filled in", understood)
+        }
+    }
+
+    @Test
+    fun wordCorrections_canBeChangedAndRemoved() {
+        runBlocking {
+            preferences.setWordCorrections { listOf(WordCorrection("mosh pit", "Mazda"), WordCorrection("cat", "dog")) }
+        }
+        ActivityScenario.launch<MainActivity>(MainActivity.voiceSettingsIntent(context)).use {
+            waitForText("Mazda")
+            compose.onNodeWithText("Mazda").performScrollTo().performTextReplacement("Mazda 3")
+            compose.onNodeWithContentDescription("Remove cat").performScrollTo().performClick()
+            compose.onNodeWithText("dog").assertDoesNotExist()
+            compose.onNodeWithText("mosh pit").assertExists()
+        }
+        val expected = listOf(WordCorrection("mosh pit", "Mazda 3"))
+        compose.waitUntil(5_000) { runBlocking { preferences.wordCorrections.first() } == expected }
+    }
+
+    /** Android's regular expressions differ from those that the unit tests run with. */
+    @Test
+    fun wordCorrections_matchTheSameOnAndroid() {
+        val corrections = listOf(
+            WordCorrection("mosh pit", "Mazda"), WordCorrection("she's von", "Siobhan"),
+            WordCorrection("\u00fcber", "Uber"), WordCorrection("c++", "\$1 \\E"), WordCorrection("caf", "x")
+        )
+        assertEquals(
+            "Mazda's Siobhan Uber \$1 \\E caf\u00e9 caf2 moshpit",
+            corrections.applyTo("MOSH-PIT's She\u2019s von \u00dcBER C++ caf\u00e9 caf2 moshpit")
+        )
     }
 
     private companion object {

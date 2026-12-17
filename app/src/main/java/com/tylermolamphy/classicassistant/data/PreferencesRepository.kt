@@ -1,6 +1,7 @@
 package com.tylermolamphy.classicassistant.data
 
 import android.content.Context
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
@@ -9,8 +10,12 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.tylermolamphy.classicassistant.assist.VoiceConfig
+import com.tylermolamphy.classicassistant.assist.WordCorrection
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
@@ -27,6 +32,10 @@ class PreferencesRepository(private val context: Context) {
         private val TICKTICK_TOKEN = stringPreferencesKey("ticktick_token")
         private val TICKTICK_PROJECT_ID = stringPreferencesKey("ticktick_project_id")
         private val TICKTICK_PROJECT_NAME = stringPreferencesKey("ticktick_project_name")
+        private val WORD_CORRECTIONS = stringPreferencesKey("word_corrections")
+
+        private val CORRECTIONS_FORMAT = ListSerializer(WordCorrection.serializer())
+        private val JSON = Json { ignoreUnknownKeys = true }
     }
 
     val selectedCalendarId: Flow<Long?> = context.dataStore.data.map { prefs ->
@@ -41,8 +50,30 @@ class PreferencesRepository(private val context: Context) {
             textModel = prefs[TEXT_MODEL] ?: DEFAULT_TEXT_MODEL,
             tickTickToken = prefs[TICKTICK_TOKEN]?.let(SecretCipher::decrypt),
             tickTickProjectId = prefs[TICKTICK_PROJECT_ID],
-            tickTickProjectName = prefs[TICKTICK_PROJECT_NAME] ?: "Inbox"
+            tickTickProjectName = prefs[TICKTICK_PROJECT_NAME] ?: "Inbox",
+            corrections = prefs.corrections()
         )
+    }
+
+    val wordCorrections: Flow<List<WordCorrection>> = context.dataStore.data.map { it.corrections() }
+
+    /** [latest] is read at the moment of saving, so that quick changes can't be saved in the wrong order. */
+    suspend fun setWordCorrections(latest: () -> List<WordCorrection>) {
+        context.dataStore.edit { prefs ->
+            val corrections = latest().filter { it.word.isNotBlank() || it.replacement.isNotBlank() }
+            prefs.setOrRemove(
+                WORD_CORRECTIONS,
+                if (corrections.isEmpty()) null else JSON.encodeToString(CORRECTIONS_FORMAT, corrections)
+            )
+        }
+    }
+
+    private fun Preferences.corrections(): List<WordCorrection> = try {
+        this[WORD_CORRECTIONS]?.let { JSON.decodeFromString(CORRECTIONS_FORMAT, it) }.orEmpty()
+    } catch (e: SerializationException) {
+        // Better to leave words uncorrected than to stop the assistant from working
+        Log.e("PreferencesRepository", "Word corrections can't be read", e)
+        emptyList()
     }
 
     /** Null removes the key. */

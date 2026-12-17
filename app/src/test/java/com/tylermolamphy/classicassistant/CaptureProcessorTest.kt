@@ -10,6 +10,7 @@ import com.tylermolamphy.classicassistant.assist.SavedRef
 import com.tylermolamphy.classicassistant.assist.SpokenItem
 import com.tylermolamphy.classicassistant.assist.Unsaved
 import com.tylermolamphy.classicassistant.assist.VoiceConfig
+import com.tylermolamphy.classicassistant.assist.WordCorrection
 import com.tylermolamphy.classicassistant.model.CalendarEvent
 import com.tylermolamphy.classicassistant.network.OpenRouterClient
 import com.tylermolamphy.classicassistant.network.ServiceException
@@ -169,6 +170,18 @@ class CaptureProcessorTest {
         runBlocking { processor().undo(ref) }
         val delete = requests().single()
         assertEquals("DELETE /tt/project/inbox123/task/t1", "${delete.method} ${delete.path}")
+    }
+
+    @Test
+    fun `misheard words are corrected before anything uses the transcript`() {
+        config = config.copy(corrections = listOf(WordCorrection("mosh pit", "Mazda")))
+        replyTranscript("service the mosh pit tuesday at 3"); replyItems(event)
+        var shown = ""
+        runBlocking { processor().process(capture().id, onTranscript = { shown = it }) }
+        assertEquals("service the Mazda tuesday at 3", shown)
+        val understood = requests()[1].body.readUtf8()
+        assertTrue(understood, "\"service the Mazda tuesday at 3\"" in understood)
+        assertEquals("service the Mazda tuesday at 3", events.saved.single().description)
     }
 
     @Test
