@@ -123,6 +123,9 @@ fun AssistPanel(
 
     // Touching the panel keeps it open until the user closes it
     var keepOpen by remember(state::class) { mutableStateOf(false) }
+    // Shown only once the finger is lifted. It moves the other buttons, and one that moves away
+    // from under the finger ignores the tap.
+    var showDone by remember(state::class) { mutableStateOf(false) }
     AutoClose(state, keepOpen, onClose)
 
     val haptics = LocalHapticFeedback.current
@@ -152,10 +155,14 @@ fun AssistPanel(
                     .widthIn(max = 560.dp)
                     .fillMaxWidth()
                     .testTag("assistPanel")
-                    .pointerInput(state) {
+                    .pointerInput(state::class) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                             keepOpen = true
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                            } while (event.changes.any { it.pressed })
+                            showDone = true
                         }
                     }
                     .clickable(remember { MutableInteractionSource() }, indication = null) {
@@ -185,7 +192,7 @@ fun AssistPanel(
                             }
                             is AssistState.Thinking -> ThinkingContent(current)
                             is AssistState.Saved -> SavedContent(
-                                current, keepOpen, onUndo, onUndoAll, onEdit, onAddToCalendar, onRetry, onOpenSettings, onClose
+                                current, showDone, onUndo, onUndoAll, onEdit, onAddToCalendar, onRetry, onOpenSettings, onClose
                             )
                             is AssistState.Message -> {
                                 Title(current.title)
@@ -235,7 +242,7 @@ private fun AutoClose(state: AssistState, keepOpen: Boolean, onClose: () -> Unit
 @Composable
 private fun SavedContent(
     state: AssistState.Saved,
-    keepOpen: Boolean,
+    showDone: Boolean,
     onUndo: (SavedRef) -> Unit,
     onUndoAll: () -> Unit,
     onEdit: (SavedRef) -> Unit,
@@ -304,7 +311,7 @@ private fun SavedContent(
         if (state.items.isEmpty() && state.rejected.isNotEmpty()) {
             TextButton(onClick = onRetry) { Text("Try again") }
         }
-        if (keepOpen) TextButton(onClick = onClose) { Text("Done") }
+        if (showDone) TextButton(onClick = onClose) { Text("Done") }
     }
 }
 

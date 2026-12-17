@@ -11,8 +11,8 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.net.Uri
 import android.provider.CalendarContract
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.isDisplayed
@@ -419,6 +419,27 @@ class VoiceAssistantTest {
         launch().use {
             waitForText("Undo")
             compose.onNodeWithText("Undo").performClick()
+            waitForText("Removed")
+            assertTrue(eventTitles().isEmpty())
+        }
+    }
+
+    /** Nothing may move while a finger is on the panel: a button that slides away ignores the tap. */
+    @Test
+    fun undo_worksWithASlowTapOnTheEdge() {
+        items = listOf(dentist())
+        launch().use {
+            waitForText("Undo")
+            compose.waitForIdle()
+            val edge = compose.onNodeWithText("Undo").fetchSemanticsNode().boundsInRoot.run { Offset(right - width * 0.1f, center.y) }
+            // Touches the whole screen, as the finger would follow the button if it was what's touched
+            compose.onNodeWithTag("assistScreen").performTouchInput { down(edge) }
+            compose.waitForIdle()
+            // A real finger never keeps perfectly still, and it's a move that cancels the tap
+            compose.onNodeWithTag("assistScreen").performTouchInput {
+                move()
+                up()
+            }
             waitForText("Removed")
             assertTrue(eventTitles().isEmpty())
         }

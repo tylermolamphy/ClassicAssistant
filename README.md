@@ -8,6 +8,6 @@ highlight text in any app, tap "Share", and instantly create a calendar event.
 A built-in natural language parser extracts the date, time, duration, location,
 and title from the shared text. 
 
-These were both stable features of Android until they [decided they know what's best for us.](https://arstechnica.com/ai/2026/08/google-plans-to-kill-assistant-on-your-phone-on-september-4/). So I asked Claude to make this for me. 
+These were both stable features of Android until they [decided they know what's best for us.](https://arstechnica.com/ai/2026/08/google-plans-to-kill-assistant-on-your-phone-on-september-4/) So I asked Claude to make this for me. 
 
 This is opinionated software meant for my personal use. Feel free to use it, fork it, or whatever you please, but I offer no guarantee or warranty. 
