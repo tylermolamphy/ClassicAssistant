@@ -610,11 +610,14 @@ class VoiceAssistantTest {
             recording = byteArrayOf(1, 2, 3)
             recordGate = CountDownLatch(1)
             compose.mainClock.autoAdvance = false
-            compose.onNodeWithText("Try again").performClick()
             val timesShown = mutableListOf<Int>()
             var framesLeft = 60
             eachFrame(done = { timesShown.last() > 0 && --framesLeft == 0 }) {
                 timesShown += compose.onAllNodesWithText("Listening…", useUnmergedTree = true).fetchSemanticsNodes().size
+                // The button does nothing until the sound that comes with the message has ended
+                if (timesShown.last() == 0) {
+                    compose.onNodeWithText("Try again").performSemanticsAction(SemanticsActions.OnClick)
+                }
             }
             recordGate.countDown()
             // Getting ready looked the same as listening, so one was faded out while the other faded in
