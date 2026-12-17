@@ -13,6 +13,8 @@ import android.net.Uri
 import android.provider.CalendarContract
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.click
@@ -25,6 +27,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -601,14 +604,17 @@ class VoiceAssistantTest {
         assertFalse("Key must not be stored in plain text", "sk-or-secret" in stored)
     }
 
+    /** Not a tap at a position, as the keyboard may be sliding in and moving everything up. */
+    private fun SemanticsNodeInteraction.clickWhileTyping() = performSemanticsAction(SemanticsActions.OnClick)
+
     @Test
     fun wordCorrections_areSavedAndUsed() {
         ActivityScenario.launch<MainActivity>(MainActivity.voiceSettingsIntent(context)).use {
             waitForText("Add a word")
-            compose.onNodeWithText("Add a word").performScrollTo().performClick()
+            compose.onNodeWithText("Add a word").clickWhileTyping()
             compose.onNodeWithText("Word").performScrollTo().assertIsFocused().performTextInput("mosh pit")
             compose.onNodeWithText("Replacement").performTextInput("Mazda")
-            compose.onNodeWithText("Add a word").performScrollTo().performClick()
+            compose.onNodeWithText("Add a word").clickWhileTyping()
             compose.onAllNodesWithText("Word")[1].performTextInput("half filled in")
         }
         ActivityScenario.launch<MainActivity>(MainActivity.voiceSettingsIntent(context)).use {
@@ -633,7 +639,7 @@ class VoiceAssistantTest {
         ActivityScenario.launch<MainActivity>(MainActivity.voiceSettingsIntent(context)).use {
             waitForText("Mazda")
             compose.onNodeWithText("Mazda").performScrollTo().performTextReplacement("Mazda 3")
-            compose.onNodeWithContentDescription("Remove cat").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("Remove cat").clickWhileTyping()
             compose.onNodeWithText("dog").assertDoesNotExist()
             compose.onNodeWithText("mosh pit").assertExists()
         }
