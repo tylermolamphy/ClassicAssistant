@@ -21,6 +21,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isNotDisplayed
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -106,6 +107,8 @@ class VoiceAssistantTest {
     /** Held closed to keep the recording from being sent, or its transcript from arriving. */
     @Volatile private var sendGate = CountDownLatch(0)
     @Volatile private var replyGate = CountDownLatch(0)
+    /** Held closed to keep listening. */
+    @Volatile private var recordGate = CountDownLatch(0)
     private val taskCount = java.util.concurrent.atomic.AtomicInteger()
     @Volatile private var recording: ByteArray? = byteArrayOf(1, 2, 3)
     @Volatile private var heard = "what I said"
@@ -166,6 +169,7 @@ class VoiceAssistantTest {
             object : VoiceRecorder {
                 override suspend fun record(onLevel: (Float) -> Unit, stopRequested: () -> Boolean): ByteArray? {
                     delay(300)
+                    while (recordGate.count > 0) delay(20)
                     return recording
                 }
             }
@@ -576,6 +580,65 @@ class VoiceAssistantTest {
         launch().use {
             waitForText("Add your OpenRouter key first.")
             compose.onNodeWithText("Open settings").assertExists()
+        }
+    }
+
+    /** Holds the animations and draws one frame at a time until [done], calling [onFrame] after each. */
+    private fun eachFrame(done: () -> Boolean, onFrame: () -> Unit = {}) {
+        compose.mainClock.autoAdvance = false
+        repeat(1_500) {
+            compose.mainClock.advanceTimeByFrame()
+            // The rest of the app runs in real time
+            Thread.sleep(5)
+            onFrame()
+            if (done()) return
+        }
+        throw AssertionError("Still not done after 1500 frames")
+    }
+
+    private fun partIsShown(tag: String) =
+        compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+
+    private fun panelHeight(): Float =
+        panelPart("assistPanel").fetchSemanticsNode().run { size.height / layoutInfo.density.density }
+
+    @Test
+    fun listening_appearsOnceAndStays() {
+        recording = null
+        launch().use {
+            waitForText("Try again")
+            recording = byteArrayOf(1, 2, 3)
+            recordGate = CountDownLatch(1)
+            compose.mainClock.autoAdvance = false
+            compose.onNodeWithText("Try again").performClick()
+            val timesShown = mutableListOf<Int>()
+            var framesLeft = 60
+            eachFrame(done = { timesShown.last() > 0 && --framesLeft == 0 }) {
+                timesShown += compose.onAllNodesWithText("Listening…", useUnmergedTree = true).fetchSemanticsNodes().size
+            }
+            recordGate.countDown()
+            // Getting ready looked the same as listening, so one was faded out while the other faded in
+            assertEquals("$timesShown", 1, timesShown.max())
+            assertEquals("$timesShown", timesShown.sorted(), timesShown)
+        }
+    }
+
+    @Test
+    fun panel_makesRoomBeforeTheReplyArrives() {
+        items = listOf(dentist())
+        replyGate = CountDownLatch(1)
+        launch().use {
+            compose.waitUntil(10_000) { partIsShown("replyStream") }
+            compose.waitForIdle()
+            val waiting = panelHeight()
+            val heights = mutableListOf(waiting)
+            compose.mainClock.autoAdvance = false
+            replyGate.countDown()
+            var framesLeft = 60
+            eachFrame(
+                done = { compose.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty() && --framesLeft == 0 }
+            ) { heights += panelHeight() }
+            heights.forEach { assertEquals("$heights", waiting, it, 8f) }
         }
     }
 

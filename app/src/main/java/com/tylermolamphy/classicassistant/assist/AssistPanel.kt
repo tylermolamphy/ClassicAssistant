@@ -4,6 +4,8 @@ import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -13,9 +15,13 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -59,6 +65,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -91,6 +98,10 @@ private const val SAVED_VISIBLE_MS = 3_000L
 private const val EXTRA_ITEM_VISIBLE_MS = 1_500L
 private const val MESSAGE_VISIBLE_MS = 3_000L
 private const val ACTION_VISIBLE_MS = 8_000L
+
+private const val RESIZE_MS = 500
+/** A result with one item: heading, title, time and buttons. */
+private val RESULT_HEIGHT = 160.dp
 
 /**
  * The assistant's bottom panel, which slides in, and out again once [visible] is false, followed
@@ -171,11 +182,20 @@ fun AssistPanel(
             ) {
                 AnimatedContent(
                     targetState = state,
-                    contentKey = { it::class },
+                    // Getting ready and listening are one screen, so that it isn't faded out and in again
+                    contentKey = { if (it == AssistState.Starting) AssistState.Listening::class else it::class },
+                    transitionSpec = {
+                        // Takes the new size at once, as the modifier below is what animates it
+                        fadeIn(tween(250, delayMillis = 100)) togetherWith fadeOut(tween(100)) using
+                            SizeTransform(clip = false) { _, _ -> snap() }
+                    },
+                    contentAlignment = Alignment.TopCenter,
                     label = "assist",
                     modifier = Modifier
                         .navigationBarsPadding()
                         .padding(24.dp)
+                        // Every change of size, whatever it's from, slides the panel up or down
+                        .animateContentSize(tween(RESIZE_MS))
                 ) { current ->
                     Column(
                         modifier = Modifier
@@ -185,11 +205,8 @@ fun AssistPanel(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         when (current) {
-                            AssistState.Starting, AssistState.Listening -> {
-                                ListeningOrb(level)
-                                Title("Listening…")
-                                Detail("Tap when you're done")
-                            }
+                            AssistState.Starting -> ListeningContent(level, isListening = false)
+                            AssistState.Listening -> ListeningContent(level, isListening = true)
                             is AssistState.Thinking -> ThinkingContent(current)
                             is AssistState.Saved -> SavedContent(
                                 current, showDone, onUndo, onUndoAll, onEdit, onAddToCalendar, onRetry, onOpenSettings, onClose
@@ -441,6 +458,23 @@ private fun Detail(text: String) = Text(
     textAlign = TextAlign.Center
 )
 
+/** The text appears once the microphone is on. Until then its space is kept free. */
+@Composable
+private fun ListeningContent(level: StateFlow<Float>, isListening: Boolean) {
+    val textAlpha by animateFloatAsState(if (isListening) 1f else 0f, tween(300), label = "listening")
+    ListeningOrb(level)
+    Column(
+        modifier = Modifier
+            .graphicsLayer { alpha = textAlpha }
+            .then(if (isListening) Modifier else Modifier.clearAndSetSemantics {}),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Title("Listening…")
+        Detail("Tap when you're done")
+    }
+}
+
 /** Breathes gently and grows with the user's voice. */
 @Composable
 private fun ListeningOrb(level: StateFlow<Float>) {
@@ -465,19 +499,26 @@ private fun ListeningOrb(level: StateFlow<Float>) {
     }
 }
 
-/** A wave while the recording is being sent, then a stream of digits while waiting for replies. */
+/**
+ * A wave while the recording is being sent, then a stream of digits while waiting for replies. With
+ * the digits it grows to about the size of a result, so that there's already room for the reply.
+ */
 @Composable
 private fun ThinkingContent(state: AssistState.Thinking) {
     // Animated so that the wave can be seen even if sending takes no time
     val sent by animateFloatAsState(state.sent, tween(400), label = "sent")
     val waiting = sent >= 1f
     Column(
-        modifier = Modifier.animateContentSize(),
+        modifier = Modifier.heightIn(min = if (waiting) RESULT_HEIGHT else 0.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Crossfade(waiting, label = "stage") { if (it) ReplyStream() else SendingWave { sent } }
-        state.transcript?.let { Title("“$it”") }
+        AnimatedVisibility(
+            visible = state.transcript != null,
+            enter = fadeIn(tween(300)),
+            exit = ExitTransition.None
+        ) { Title("“${state.transcript.orEmpty()}”") }
     }
 }
 
