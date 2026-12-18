@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -99,6 +100,9 @@ private const val MESSAGE_VISIBLE_MS = 3_000L
 private const val ACTION_VISIBLE_MS = 8_000L
 
 private const val RESIZE_MS = 500
+
+/** Room under the buttons for the toast the Clock app shows when an alarm is set, which can take two lines. */
+private val ALARM_TOAST_CLEARANCE = 96.dp
 private const val LISTENING_DESCRIPTION = "Listening. Tap or press volume up when you're done. Volume down cancels."
 
 /** A result with one item: heading, title, time and buttons. */
@@ -330,6 +334,10 @@ private fun SavedContent(
             TextButton(onClick = onRetry) { Text("Try again") }
         }
         if (showDone) TextButton(onClick = onClose) { Text("Done") }
+    }
+    // The Clock app says when an alarm will ring in a toast, which would cover the buttons
+    if (state.items.any { (it.saved.ref as? SavedRef.Clock)?.isTimer == false }) {
+        Spacer(Modifier.height(ALARM_TOAST_CLEARANCE).testTag("alarmToastClearance"))
     }
 }
 
