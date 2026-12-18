@@ -15,6 +15,8 @@ import android.os.ParcelFileDescriptor
 import android.provider.CalendarContract
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.ViewCompat
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -62,6 +64,8 @@ import com.tylermolamphy.classicassistant.network.defaultHttpClient
 import java.io.IOException
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.util.concurrent.CountDownLatch
@@ -405,6 +409,45 @@ class VoiceAssistantTest {
             compose.onNodeWithText("Undo all").assertDoesNotExist()
         }
         assertEquals(listOf("timer 600"), clockCalls.toList())
+    }
+
+    /** Distance in dp from the bottom of the "Open Clock" button to the top of the navigation bar. */
+    private fun roomUnderButtons(scenario: ActivityScenario<AssistActivity>): Float {
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Open Clock").fetchSemanticsNodes().isNotEmpty() }
+        val button = compose.onNodeWithText("Open Clock").fetchSemanticsNode()
+        val panel = panelPart("assistPanel").fetchSemanticsNode()
+        var navigationBar = 0
+        scenario.onActivity {
+            navigationBar = ViewCompat.getRootWindowInsets(it.window.decorView)
+                ?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+        }
+        return (panel.boundsInRoot.bottom - navigationBar - button.boundsInRoot.bottom) / button.layoutInfo.density.density
+    }
+
+    @Test
+    fun alarm_leavesRoomForTheClockAppsToast() {
+        // Alarms more than a day ahead go to the calendar instead
+        val at = LocalDateTime.now().plusHours(2).truncatedTo(ChronoUnit.MINUTES)
+        items = listOf(
+            JSONObject(mapOf("type" to "alarm", "title" to "", "start_date" to at.toLocalDate().toString(), "start_time" to at.toLocalTime().toString()))
+        )
+        launch().use { scenario ->
+            // The toast reaches about 106 dp above the navigation bar
+            val room = roomUnderButtons(scenario)
+            assertTrue("$room dp", room >= 120f)
+        }
+        assertEquals(listOf("alarm ${at.toLocalTime()}"), clockCalls.toList())
+    }
+
+    @Test
+    fun timer_needsNoRoomForAToast() {
+        items = listOf(timer("00:10:00"))
+        launch().use { scenario ->
+            // The Clock app shows no toast for a timer
+            val room = roomUnderButtons(scenario)
+            assertTrue("$room dp", room < 48f)
+            assertFalse(partIsShown("alarmToastClearance"))
+        }
     }
 
     @Test
