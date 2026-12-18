@@ -15,6 +15,8 @@ import android.os.ParcelFileDescriptor
 import android.provider.CalendarContract
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -616,7 +618,7 @@ class VoiceAssistantTest {
             val timesShown = mutableListOf<Int>()
             var framesLeft = 60
             eachFrame(done = { timesShown.last() > 0 && --framesLeft == 0 }) {
-                timesShown += compose.onAllNodesWithText("Listening…", useUnmergedTree = true).fetchSemanticsNodes().size
+                timesShown += compose.onAllNodesWithContentDescription("Listening", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size
                 // The button does nothing until the sound that comes with the message has ended
                 if (timesShown.last() == 0) {
                     compose.onNodeWithText("Try again").performSemanticsAction(SemanticsActions.OnClick)
@@ -680,6 +682,20 @@ class VoiceAssistantTest {
         }
     }
 
+    @Test
+    fun listening_showsOnlyTheOrb() {
+        recordGate = CountDownLatch(1)
+        launch().use {
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithContentDescription("Listening", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            val words = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true)
+                .fetchSemanticsNodes().flatMap { it.config[SemanticsProperties.Text] }.map { it.text }
+            assertTrue(words.toString(), words.isEmpty())
+            panelPart("listeningOrb").assertIsDisplayed()
+        }
+    }
+
     /** Presses [keyCode] while listening, and checks that neither the volume nor its slider changes. */
     private fun pressWhileListening(keyCode: Int, afterwards: (ActivityScenario<AssistActivity>) -> Unit) {
         items = listOf(dentist())
@@ -687,7 +703,7 @@ class VoiceAssistantTest {
         val before = volumes()
         try {
             launch().use { scenario ->
-                compose.waitUntil(10_000) { compose.onAllNodesWithText("Listening…").fetchSemanticsNodes().isNotEmpty() }
+                compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Listening", substring = true).fetchSemanticsNodes().isNotEmpty() }
                 compose.waitUntil(10_000) { !volumeSliderShown() }
                 // Keys go to the window with focus, which a system dialog could have taken
                 waitForFocus(scenario)

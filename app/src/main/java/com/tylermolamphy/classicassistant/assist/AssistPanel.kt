@@ -65,7 +65,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -100,6 +99,8 @@ private const val MESSAGE_VISIBLE_MS = 3_000L
 private const val ACTION_VISIBLE_MS = 8_000L
 
 private const val RESIZE_MS = 500
+private const val LISTENING_DESCRIPTION = "Listening. Tap or press volume up when you're done. Volume down cancels."
+
 /** A result with one item: heading, title, time and buttons. */
 private val RESULT_HEIGHT = 160.dp
 
@@ -461,23 +462,19 @@ private fun Detail(text: String) = Text(
 /** The text appears once the microphone is on. Until then its space is kept free. */
 @Composable
 private fun ListeningContent(level: StateFlow<Float>, isListening: Boolean) {
-    val textAlpha by animateFloatAsState(if (isListening) 1f else 0f, tween(300), label = "listening")
-    ListeningOrb(level)
-    Column(
-        modifier = Modifier
-            .graphicsLayer { alpha = textAlpha }
-            .then(if (isListening) Modifier else Modifier.clearAndSetSemantics {}),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Title("Listening…")
-        Detail("Tap or press volume up when you're done. Volume down cancels.")
-    }
+    // Only the orb shows. Screen readers are told what to do once the microphone is on.
+    ListeningOrb(
+        level,
+        Modifier.clearAndSetSemantics {
+            testTag = "listeningOrb"
+            if (isListening) contentDescription = LISTENING_DESCRIPTION
+        }
+    )
 }
 
 /** Breathes gently and grows with the user's voice. */
 @Composable
-private fun ListeningOrb(level: StateFlow<Float>) {
+private fun ListeningOrb(level: StateFlow<Float>, modifier: Modifier = Modifier) {
     val loudness by level.collectAsState()
     val voice by animateFloatAsState(loudness, tween(90), label = "voice")
     val breath by rememberInfiniteTransition(label = "breath").animateFloat(
@@ -491,7 +488,7 @@ private fun ListeningOrb(level: StateFlow<Float>) {
         MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f),
         MaterialTheme.colorScheme.primary
     )
-    Canvas(Modifier.size(144.dp).clearAndSetSemantics {}) {
+    Canvas(modifier.size(144.dp)) {
         val full = size.minDimension / 2
         drawCircle(colors[0], full * (0.50f + 0.06f * breath + 0.44f * voice))
         drawCircle(colors[1], full * (0.42f + 0.04f * breath + 0.28f * voice))
