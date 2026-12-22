@@ -165,7 +165,8 @@ fun VoiceSettingsScreen(
             HorizontalDivider()
             SectionTitle("OpenRouter")
             Text(
-                "Turns your speech into text and works out what to add. Recordings are sent to OpenRouter " +
+                "Turns your speech into text and works out what to add. Recordings, and text you share to this app, " +
+                    "are sent to OpenRouter " +
                     "and the companies running the models, limited to those that don't collect your data.",
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -441,7 +442,10 @@ private fun PendingSection(pending: List<Capture>, onRetry: () -> Unit, onDiscar
                     capture.unsaved.joinToString(", ") { it.item.title }.ifEmpty { null }
                         ?: capture.transcript
                         ?: "Recording from ${capture.spokenAtTime.format(RECORDED_AT)}",
-                    style = MaterialTheme.typography.bodyLarge
+                    style = MaterialTheme.typography.bodyLarge,
+                    // Shared text can be long
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     capture.blockedReason ?: "Will be retried automatically",

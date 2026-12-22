@@ -42,6 +42,6 @@ open_screen() {
 
 open_screen "settings" -n "$APP_ID/$NAMESPACE.MainActivity"
 open_screen "voice settings" -n "$APP_ID/$NAMESPACE.MainActivity" --activity-clear-task --ez voice_settings true
-open_screen "share" -n "$APP_ID/$NAMESPACE.MainActivity" --activity-clear-task \
+open_screen "share" -n "$APP_ID/$NAMESPACE.assist.ShareActivity" \
   -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT Lunch
 open_screen "assistant" -n "$APP_ID/$NAMESPACE.assist.AssistActivity" -a android.intent.action.ASSIST

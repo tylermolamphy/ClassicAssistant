@@ -184,7 +184,11 @@ class CaptureProcessor(
         onTranscript(transcript)
 
         if (capture.entries == null) {
-            val items = IntentExtractor.extract(client, config.textModel, transcript, capture.spokenAtTime)
+            val items = if (capture.isShared) {
+                listOfNotNull(SharedTextExtractor.extract(client, config.textModel, transcript, capture.spokenAtTime))
+            } else {
+                IntentExtractor.extract(client, config.textModel, transcript, capture.spokenAtTime)
+            }
             capture = capture.copy(entries = items.map { Entry(it) })
             store.update(capture)
         }
@@ -282,7 +286,7 @@ class CaptureProcessor(
     private fun Exception.asServiceException(): ServiceException {
         if (this is ServiceException) return this
         Log.e("CaptureProcessor", "Failed to process recording", this)
-        return ServiceException("Something went wrong with this recording.", retryable = false, cause = this)
+        return ServiceException("Something went wrong while adding this.", retryable = false, cause = this)
     }
 
     private suspend fun saveEvent(index: Int, progress: Progress, capture: Capture): SavedItem {

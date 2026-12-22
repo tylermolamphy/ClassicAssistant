@@ -110,9 +110,9 @@ class DefaultCalendarTest {
         }
         val calendars = CalendarRepository(InstrumentationRegistry.getInstrumentation().targetContext.contentResolver)
         runBlocking {
-            assertTrue(calendars.canAddTo(testCalendarId))
+            assertTrue(calendars.getCalendarName(testCalendarId) != null)
             // May have been chosen with an earlier version
-            assertFalse(calendars.canAddTo(readOnlyCalendarId))
+            assertFalse(calendars.getCalendarName(readOnlyCalendarId) != null)
         }
     }
 

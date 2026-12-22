@@ -565,4 +565,54 @@ class CaptureProcessorTest {
         assertEquals(listOf("Work", "Home"), runBlocking { client.getProjects() }.map { it.name })
         assertFalse(requests().isEmpty())
     }
+
+    private fun share(text: String): Capture = store.addText(text, tuesdayEvening)
+    private fun replyShared(json: String) =
+        reply("""{"choices":[{"message":{"content":"${json.replace("\"", "\\\"")}"}}]}""")
+    private val lunch = """{"has_event":true,"title":"Lunch","start_date":"2026-12-16","start_time":"13:00"}"""
+
+    @Test
+    fun `shared text goes to the calendar without a transcription`() {
+        // Word corrections are for misheard speech
+        config = config.copy(corrections = listOf(WordCorrection("Lunch", "Brunch")), tickTickToken = null)
+        replyShared(lunch)
+        val outcome = process(share("Lunch tomorrow at 1pm"))
+        assertEquals(listOf("Lunch"), outcome.titles)
+        assertEquals("Lunch tomorrow at 1pm", events.saved.single().description)
+        val request = requests().single()
+        assertEquals("/or/chat/completions", request.path)
+        val body = request.body.readUtf8()
+        assertTrue(body, "shared_event" in body && "Lunch tomorrow at 1pm" in body && "\"data_collection\":\"deny\"" in body)
+        assertEquals(0, folder.root.resolve("captures").list()!!.size)
+    }
+
+    @Test
+    fun `text shared offline is added later, on the day that was meant`() {
+        val capture = share("Lunch tomorrow at 1pm")
+        reply("", 503)
+        assertEquals(Outcome.Later, process(capture))
+        assertTrue(store.get(capture.id)!!.isShared)
+        requests()
+
+        replyShared(lunch)
+        assertEquals(1, process(capture).saved.size)
+        assertTrue("shared on Tuesday 2026-12-15" in requests().single().body.readUtf8())
+        assertEquals(Outcome.Nothing, process(capture))
+        assertEquals(1, events.saved.size)
+    }
+
+    @Test
+    fun `shared text is kept while there is no key`() {
+        config = config.copy(openRouterKey = null)
+        val capture = share("Lunch tomorrow at 1pm")
+        assertTrue((process(capture) as Outcome.Blocked).reason.contains("OpenRouter key"))
+        assertNotNull(store.get(capture.id))
+    }
+
+    @Test
+    fun `shared text without an event is dropped`() {
+        replyShared("""{"has_event":false}""")
+        assertEquals(Outcome.NotUnderstood("https://x.y"), process(share("https://x.y")))
+        assertTrue(store.list().isEmpty() && events.saved.isEmpty())
+    }
 }

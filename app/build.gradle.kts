@@ -21,7 +21,8 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = versionCodeProp
-        versionName = "1.5.3"
+        // Prereleases are named after their tag
+        versionName = System.getenv("VERSION_NAME") ?: "1.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -66,6 +67,10 @@ android {
     testOptions {
         // Lets code that only logs run in plain JUnit tests
         unitTests.isReturnDefaultValues = true
+        unitTests.all {
+            // Asks the real model, which needs a key and costs a little
+            if (System.getenv("OPENROUTER_API_KEY").isNullOrBlank()) it.exclude("**/SharedTextLiveTest*")
+        }
     }
 
     lint {

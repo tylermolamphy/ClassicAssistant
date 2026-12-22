@@ -25,7 +25,7 @@ data class Entry(
 )
 
 /**
- * A recording that hasn't been (completely) added yet, with the steps finished so far so that a retry
+ * A recording or shared text that hasn't been (completely) added yet, with the steps finished so far so that a retry
  * continues where the last attempt stopped.
  */
 @Serializable
@@ -34,6 +34,8 @@ data class Capture(
     /** When and in which zone it was spoken, so "tomorrow" stays right on a late retry. */
     val spokenAt: String,
     val transcript: String? = null,
+    /** Whether [transcript] is text shared from another app rather than speech. There is no audio then. */
+    val isShared: Boolean = false,
     /** What was asked for, or null if that isn't known yet. */
     val entries: List<Entry>? = null,
     val attempts: Int = 0,
@@ -50,7 +52,7 @@ data class Capture(
     val spokenAtTime: ZonedDateTime get() = ZonedDateTime.parse(spokenAt)
 }
 
-/** Keeps pending [Capture]s in [directory] as `<id>.json` plus `<id>.wav`. */
+/** Keeps pending [Capture]s in [directory] as `<id>.json`, plus `<id>.wav` for recordings. */
 class CaptureStore(private val directory: File) {
 
     @Synchronized
@@ -58,6 +60,16 @@ class CaptureStore(private val directory: File) {
         directory.mkdirs()
         val capture = Capture(id = UUID.randomUUID().toString(), spokenAt = spokenAt.toString())
         writeAtomically(wavFile(capture.id), wav)
+        write(capture)
+        return capture
+    }
+
+    @Synchronized
+    fun addText(text: String, sharedAt: ZonedDateTime): Capture {
+        directory.mkdirs()
+        val capture = Capture(
+            id = UUID.randomUUID().toString(), spokenAt = sharedAt.toString(), transcript = text, isShared = true
+        )
         write(capture)
         return capture
     }
