@@ -4,7 +4,6 @@ import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutLinearInEasing
@@ -105,8 +104,8 @@ private const val RESIZE_MS = 500
 private val ALARM_TOAST_CLEARANCE = 96.dp
 private const val LISTENING_DESCRIPTION = "Listening. Tap or press volume up when you're done. Volume down cancels."
 
-/** A result with one item: heading, title, time and buttons. */
-private val RESULT_HEIGHT = 160.dp
+/** While listening, sending and waiting, the panel is only as tall as this and some padding. */
+private val COMPACT_HEIGHT = 64.dp
 
 /**
  * The assistant's bottom panel, which slides in, and out again once [visible] is false, followed
@@ -200,13 +199,15 @@ fun AssistPanel(
                     label = "assist",
                     modifier = Modifier
                         .navigationBarsPadding()
-                        .padding(24.dp)
                         // Every change of size, whatever it's from, slides the panel up or down
                         .animateContentSize(tween(RESIZE_MS))
                 ) { current ->
+                    val isCompact = current == AssistState.Starting || current == AssistState.Listening ||
+                        current is AssistState.Thinking
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = if (isCompact) 12.dp else 24.dp)
                             .semantics { liveRegion = LiveRegionMode.Polite },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -470,7 +471,6 @@ private fun Detail(text: String) = Text(
     textAlign = TextAlign.Center
 )
 
-/** The text appears once the microphone is on. Until then its space is kept free. */
 @Composable
 private fun ListeningContent(level: StateFlow<Float>, isListening: Boolean) {
     // Only the orb shows. Screen readers are told what to do once the microphone is on.
@@ -499,7 +499,7 @@ private fun ListeningOrb(level: StateFlow<Float>, modifier: Modifier = Modifier)
         MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f),
         MaterialTheme.colorScheme.primary
     )
-    Canvas(modifier.size(144.dp)) {
+    Canvas(modifier.size(COMPACT_HEIGHT)) {
         val full = size.minDimension / 2
         drawCircle(colors[0], full * (0.50f + 0.06f * breath + 0.44f * voice))
         drawCircle(colors[1], full * (0.42f + 0.04f * breath + 0.28f * voice))
@@ -507,30 +507,15 @@ private fun ListeningOrb(level: StateFlow<Float>, modifier: Modifier = Modifier)
     }
 }
 
-/**
- * A wave while the recording is being sent, then a stream of digits while waiting for replies. With
- * the digits it grows to about the size of a result, so that there's already room for the reply.
- */
+/** A wave while the recording is being sent, then a stream of digits while waiting for replies. */
 @Composable
 private fun ThinkingContent(state: AssistState.Thinking) {
     // Animated so that the wave can be seen even if sending takes no time
     val sent by animateFloatAsState(state.sent, tween(400), label = "sent")
-    val waiting = sent >= 1f
-    Column(
-        modifier = Modifier.heightIn(min = if (waiting) RESULT_HEIGHT else 0.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Crossfade(waiting, label = "stage") { if (it) ReplyStream() else SendingWave { sent } }
-        AnimatedVisibility(
-            visible = state.transcript != null,
-            enter = fadeIn(tween(300)),
-            exit = ExitTransition.None
-        ) { Title("“${state.transcript.orEmpty()}”") }
-    }
+    Crossfade(sent >= 1f, label = "stage") { waiting -> if (waiting) ReplyStream() else SendingWave { sent } }
 }
 
-private val StageModifier = Modifier.widthIn(max = 280.dp).fillMaxWidth().height(96.dp)
+private val StageModifier = Modifier.widthIn(max = 280.dp).fillMaxWidth().height(COMPACT_HEIGHT)
 
 /** A wave travelling left to right, which is filled in up to the share that was [sent]. */
 @Composable
@@ -570,7 +555,7 @@ private fun ReplyStream() {
         label = "phase"
     )
     val measurer = rememberTextMeasurer()
-    val style = MaterialTheme.typography.titleLarge.copy(
+    val style = MaterialTheme.typography.titleSmall.copy(
         fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold
     )
     val digits = remember(measurer, style) { listOf("0", "1").map { measurer.measure(it, style) } }

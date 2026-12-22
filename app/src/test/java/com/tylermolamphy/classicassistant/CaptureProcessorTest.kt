@@ -1,11 +1,13 @@
 package com.tylermolamphy.classicassistant
 
+import com.tylermolamphy.classicassistant.assist.AssistLog
 import com.tylermolamphy.classicassistant.assist.Capture
 import com.tylermolamphy.classicassistant.assist.CaptureProcessor
 import com.tylermolamphy.classicassistant.assist.CaptureStore
 import com.tylermolamphy.classicassistant.assist.ClockApp
 import com.tylermolamphy.classicassistant.assist.Entry
 import com.tylermolamphy.classicassistant.assist.EventStore
+import com.tylermolamphy.classicassistant.assist.LogLine
 import com.tylermolamphy.classicassistant.assist.Outcome
 import com.tylermolamphy.classicassistant.assist.SavedItem
 import com.tylermolamphy.classicassistant.assist.SavedRef
@@ -17,6 +19,7 @@ import com.tylermolamphy.classicassistant.model.CalendarEvent
 import com.tylermolamphy.classicassistant.network.OpenRouterClient
 import com.tylermolamphy.classicassistant.network.ServiceException
 import com.tylermolamphy.classicassistant.network.TickTickClient
+import com.tylermolamphy.classicassistant.ui.describe
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalTime
@@ -52,6 +55,8 @@ class CaptureProcessorTest {
 
     private val server = MockWebServer()
     private lateinit var store: CaptureStore
+    private lateinit var log: AssistLog
+    private var logTime = Instant.parse("2026-12-15T12:00:00Z")
     private val events = FakeEvents()
     private var config = VoiceConfig("or-key", "speech", "text", "tt-token", null, "Inbox")
 
@@ -84,6 +89,7 @@ class CaptureProcessorTest {
     fun setUp() {
         server.start()
         store = CaptureStore(folder.root.resolve("captures"))
+        log = AssistLog(folder.root.resolve("log"), now = { logTime })
     }
 
     @After
@@ -105,7 +111,7 @@ class CaptureProcessorTest {
         val http = OkHttpClient.Builder()
             .readTimeout(500, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build()
         return CaptureProcessor(
-            store, events, { config },
+            store, log, events, { config },
             { OpenRouterClient(http, it, server.url("/or").toString()) },
             { TickTickClient(http, it, server.url("/tt").toString()) },
             clock,
@@ -180,9 +186,8 @@ class CaptureProcessorTest {
     fun `misheard words are corrected before anything uses the transcript`() {
         config = config.copy(corrections = listOf(WordCorrection("mosh pit", "Mazda")))
         replyTranscript("service the mosh pit tuesday at 3"); replyItems(event)
-        var shown = ""
-        runBlocking { processor().process(capture().id, onTranscript = { shown = it }) }
-        assertEquals("service the Mazda tuesday at 3", shown)
+        process(capture())
+        assertEquals("service the Mazda tuesday at 3", log.list().single().text)
         val understood = requests()[1].body.readUtf8()
         assertTrue(understood, "\"service the Mazda tuesday at 3\"" in understood)
         assertEquals("service the Mazda tuesday at 3", events.saved.single().description)
@@ -651,6 +656,90 @@ class CaptureProcessorTest {
         val client = TickTickClient(OkHttpClient(), "t", server.url("/tt").toString())
         assertEquals(listOf("Work", "Home"), runBlocking { client.getProjects() }.map { it.name })
         assertFalse(requests().isEmpty())
+    }
+
+    private val logged get() = log.list().single()
+    private val loggedLines get() = logged.lines.map { it.describe(is24Hour = false) }
+
+    @Test
+    fun `log says what was heard, what was added and what is left`() {
+        val capture = capture()
+        reply("", 503)
+        process(capture)
+        assertNull(logged.text)
+        assertEquals("Not added yet. It will be retried automatically.", logged.status)
+
+        replyTranscript("dentist and milk"); replyItems(event, task); reply("", 503)
+        process(capture)
+        assertEquals("dentist and milk", logged.text)
+        assertEquals(listOf("Added to Home: Dentist · Tue, Dec 22 · 3:00 PM – 4:00 PM"), loggedLines)
+        assertEquals("1 more item not added yet. It will be retried automatically.", logged.status)
+
+        reply("""{"tasks":[]}"""); replyCreated("t1", "Buy milk")
+        process(capture)
+        assertEquals(listOf("Added to Home: Dentist · Tue, Dec 22 · 3:00 PM – 4:00 PM", "Added to Inbox: Buy milk"), loggedLines)
+        assertNull(logged.status)
+        assertFalse(logged.isShared)
+    }
+
+    @Test
+    fun `log explains what couldn't be done`() {
+        processItems(timer("25:00:00", "Roast"), timer("00:05:00"))
+        assertEquals(
+            listOf("Timer not started: Roast · 25 hours. Timers can't be longer than 24 hours.", "Timer started: 5 minutes"),
+            loggedLines
+        )
+        for ((expected, run) in listOf<Pair<String, () -> Unit>>(
+            "Nothing to add was found" to { processItems() },
+            "No words were heard" to { replyTranscript(" "); process(capture()) },
+            "No event found" to { replyShared("""{"has_event":false}"""); process(share("hello")) },
+            "Not added yet. Add your OpenRouter key in Settings." to {
+                config = config.copy(openRouterKey = null); process(share("hello"))
+            }
+        )) {
+            folder.root.resolve("log").deleteRecursively()
+            run()
+            assertEquals(expected, logged.status)
+        }
+    }
+
+    @Test
+    fun `discarding is logged and stays that way`() {
+        val capture = share("Lunch tomorrow at 1pm")
+        answerAfter("""{"choices":[{"message":{"content":"${lunch.replace("\"", "\\\"")}"}}]}""") {
+            log.discarded(capture.id)
+            store.remove(capture.id)
+        }
+        process(capture)
+        assertEquals("Discarded", logged.status)
+        assertTrue(logged.isShared && logged.lines.isEmpty())
+    }
+
+    @Test
+    fun `log entries are deleted 48 hours after they last changed`() {
+        processItems(event)
+        val first = logged
+        logTime = logTime.plusSeconds(47 * 3600)
+        replyTranscript("milk"); replyItems(task); replyCreated("t1", "Buy milk")
+        process(capture())
+        assertEquals(2, log.list().size)
+
+        logTime = logTime.plusSeconds(3600)
+        assertTrue(first.id !in log.list().map { it.id })
+        assertEquals(1, folder.root.resolve("log").list()!!.size)
+        log.add(first.id, LogLine(first.lines[0].item, LogLine.Result.REMOVED))
+        assertEquals(1, log.list().size)
+
+        logTime = logTime.plusSeconds(47 * 3600)
+        assertFalse(log.prune())
+        assertEquals(0, folder.root.resolve("log").list()!!.size)
+    }
+
+    @Test
+    fun `a broken log doesn't stop anything from being added`() {
+        folder.root.resolve("log").writeText("not a directory")
+        assertEquals(listOf("Dentist"), processItems(event).titles)
+        assertTrue(log.list().isEmpty())
     }
 
     private fun share(text: String): Capture = store.addText(text, tuesdayEvening)

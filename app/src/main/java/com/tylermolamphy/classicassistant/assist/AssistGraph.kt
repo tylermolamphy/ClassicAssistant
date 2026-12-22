@@ -34,6 +34,14 @@ object AssistGraph {
         store ?: CaptureStore(File(context.applicationContext.noBackupFilesDir, "captures")).also { store = it }
     }
 
+    @Volatile
+    private var log: AssistLog? = null
+
+    fun log(context: Context): AssistLog = log ?: synchronized(this) {
+        val app = context.applicationContext
+        log ?: AssistLog(File(app.noBackupFilesDir, "log"), onNewEntry = { LogCleaner.schedule(app) }).also { log = it }
+    }
+
     fun openRouter(key: String) = OpenRouterClient(httpClient, key)
 
     fun tickTick(token: String) = TickTickClient(httpClient, token)
@@ -44,6 +52,7 @@ object AssistGraph {
         val preferences = PreferencesRepository(app)
         return CaptureProcessor(
             store = captureStore(app),
+            log = log(app),
             events = DeviceCalendar(app, preferences),
             config = { preferences.voiceConfig.first() },
             openRouter = ::openRouter,

@@ -26,6 +26,7 @@ abstract class CaptureViewModel(
 ) : AndroidViewModel(application) {
 
     protected val store = AssistGraph.captureStore(application)
+    private val log = AssistGraph.log(application)
     private val processor = AssistGraph.processor(application, onScreen)
 
     protected val mutableState = MutableStateFlow(initial)
@@ -41,7 +42,11 @@ abstract class CaptureViewModel(
         val shown = mutableState.value as? AssistState.Saved ?: return
         viewModelScope.launch {
             // Also has what a background retry added since the card was shown
-            val added = withContext(Dispatchers.IO) { store.takeBack(shown.captureId) }
+            val added = withContext(Dispatchers.IO) {
+                // Unless a background retry already added the rest
+                if (shown.unsaved != null && store.contains(shown.captureId)) log.discarded(shown.captureId)
+                store.takeBack(shown.captureId)
+            }
             updateSaved(shown.captureId) { current ->
                 val known = current.items.map { it.saved.ref }
                 current.copy(items = current.items + added.filter { it.ref !in known }.map { SavedRow(it) }, unsaved = null)
@@ -66,6 +71,7 @@ abstract class CaptureViewModel(
                 }
                 return@launch
             }
+            log.add(shown.captureId, LogLine(saved.item, LogLine.Result.ADDED, saved.destination))
             updateSaved(shown.captureId) { it.copy(items = it.items + SavedRow(saved)) }
         }
     }
@@ -78,8 +84,10 @@ abstract class CaptureViewModel(
         }
         removing.forEach { ref -> updateRow(captureId, ref) { it.copy(status = SavedRow.Status.REMOVING, error = null) } }
         removing.forEach { ref ->
+            val item = (mutableState.value as? AssistState.Saved)?.items?.find { it.saved.ref == ref }?.saved?.item
             val error = try {
                 processor.undo(ref)
+                item?.let { log.add(captureId, LogLine(it, LogLine.Result.REMOVED)) }
                 null
             } catch (e: ServiceException) {
                 e.message
@@ -112,7 +120,7 @@ abstract class CaptureViewModel(
     }
 
     /** Handles [capture] while the user waits. Anything that takes too long is finished in the background. */
-    protected suspend fun process(capture: Capture, onTranscript: (String) -> Unit = {}): Outcome {
+    protected suspend fun process(capture: Capture): Outcome {
         val savedSoFar = mutableListOf<SavedItem>()
         val outcome = withTimeoutOrNull(INTERACTIVE_TIMEOUT_MS) {
             processor.process(
@@ -120,7 +128,6 @@ abstract class CaptureViewModel(
                 onSent = { sent ->
                     mutableState.update { if (it is AssistState.Thinking) it.copy(sent = sent) else it }
                 },
-                onTranscript = onTranscript,
                 onSaved = { savedSoFar += it }
             )
         } ?: run {

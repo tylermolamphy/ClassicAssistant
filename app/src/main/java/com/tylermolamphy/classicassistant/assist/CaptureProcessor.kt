@@ -93,6 +93,7 @@ interface EventStore {
  */
 class CaptureProcessor(
     private val store: CaptureStore,
+    private val log: AssistLog,
     private val events: EventStore,
     private val config: suspend () -> VoiceConfig,
     private val openRouter: (key: String) -> OpenRouterClient,
@@ -108,17 +109,35 @@ class CaptureProcessor(
     suspend fun process(
         captureId: String,
         onSent: (Float) -> Unit = {},
-        onTranscript: (String) -> Unit = {},
         onSaved: (SavedItem) -> Unit = {}
     ): Outcome = LOCK.withLock {
         val capture = store.get(captureId) ?: return Outcome.Nothing
-        try {
-            run(capture, onSent, onTranscript, onSaved)
+        log.note(capture)
+        val outcome = try {
+            run(capture, onSent, onSaved)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             recordFailure(captureId, e.asServiceException())
         }
+        log.note(capture) { it.copy(status = statusAfter(outcome, it)) }
+        outcome
+    }
+
+    /** What [LogEntry.status] should say. Items that were added or refused are already in the log. */
+    private fun statusAfter(outcome: Outcome, entry: LogEntry): String? = when {
+        // The user knows, and whatever was still going on then doesn't matter any more
+        entry.status == AssistLog.DISCARDED -> entry.status
+        outcome is Outcome.Saved -> outcome.unsaved?.let { unsaved ->
+            val what = if (unsaved.count == 1) "1 more item" else "${unsaved.count} more items"
+            "$what not added yet. ${unsaved.reason ?: RETRIED}"
+        }
+        outcome is Outcome.NotUnderstood -> if (entry.isShared) "No event found" else "Nothing to add was found"
+        outcome is Outcome.Blocked -> "Not added yet. ${outcome.reason}"
+        outcome == Outcome.Later -> "Not added yet. $RETRIED"
+        entry.text.isNullOrBlank() -> "No words were heard"
+        // Everything had been added before, but the app was killed before it could note that
+        else -> null
     }
 
     /**
@@ -158,7 +177,6 @@ class CaptureProcessor(
     private suspend fun run(
         initial: Capture,
         onSent: (Float) -> Unit,
-        onTranscript: (String) -> Unit,
         onSaved: (SavedItem) -> Unit
     ): Outcome {
         var capture = initial
@@ -178,7 +196,7 @@ class CaptureProcessor(
             store.remove(capture.id)
             return Outcome.Nothing
         }
-        onTranscript(transcript)
+        log.note(capture)
 
         if (capture.entries == null) {
             val items = if (capture.isShared) {
@@ -232,6 +250,7 @@ class CaptureProcessor(
                     if (!noted && removed(item)) return@withContext
                     if (!noted) stuck += item
                     saved[index] = item
+                    log.add(capture.id, LogLine(item.item, LogLine.Result.ADDED, item.destination))
                     onSaved(item)
                 }
             } catch (e: CancellationException) {
@@ -244,6 +263,7 @@ class CaptureProcessor(
                     val reason = error.message.orEmpty()
                     progress.update(index) { it.copy(rejected = reason) }
                     rejected[index] = Rejected(entry.item, reason)
+                    log.add(capture.id, LogLine(entry.item, LogLine.Result.REFUSED, reason))
                     continue
                 }
                 if (isTask && error.retryable) tickTickDown = true
@@ -414,6 +434,7 @@ class CaptureProcessor(
     companion object {
         const val MAX_ATTEMPTS = 12
         const val TOO_FAR_AHEAD = "The Clock app can only set alarms for the next 24 hours."
+        private const val RETRIED = "It will be retried automatically."
         private const val MAX_TIMER_SECONDS = 24 * 60 * 60
         private val LOCK = Mutex()
     }

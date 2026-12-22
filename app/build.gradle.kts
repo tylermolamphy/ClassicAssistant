@@ -22,7 +22,7 @@ android {
         targetSdk = 35
         versionCode = versionCodeProp
         // Prereleases are named after their tag
-        versionName = System.getenv("VERSION_NAME") ?: "1.6"
+        versionName = System.getenv("VERSION_NAME") ?: "1.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -175,7 +175,10 @@ class VoiceSettingsViewModel(application: Application) : AndroidViewModel(applic
 
     fun discard(capture: Capture) {
         _pending.update { list -> list.filterNot { it.id == capture.id } }
-        viewModelScope.launch(Dispatchers.IO) { store.remove(capture.id) }
+        viewModelScope.launch(Dispatchers.IO) {
+            AssistGraph.log(getApplication()).discarded(capture.id)
+            store.remove(capture.id)
+        }
     }
 
     private suspend fun loadPending() {

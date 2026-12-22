@@ -33,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -59,6 +60,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tylermolamphy.classicassistant.BuildConfig
+import com.tylermolamphy.classicassistant.LogsActivity
 import com.tylermolamphy.classicassistant.model.CalendarInfo
 import com.tylermolamphy.classicassistant.viewmodel.SettingsViewModel
 import kotlin.math.roundToInt
@@ -72,6 +74,7 @@ fun SettingsScreen(
 ) {
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
 
+    val context = LocalContext.current
     val scroll = rememberScrollState()
     var voiceTop by remember { mutableIntStateOf(0) }
     // Saved so that rotating later doesn't scroll there again
@@ -92,12 +95,9 @@ fun SettingsScreen(
             TopAppBar(
                 title = { Text("ClassicAssistant") },
                 actions = {
-                    Text(
-                        text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.6f),
-                        modifier = Modifier.padding(end = 16.dp)
-                    )
+                    TextButton(onClick = { context.startActivity(Intent(context, LogsActivity::class.java)) }) {
+                        Text("Logs >", color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -268,6 +268,11 @@ private fun Credits() {
                     )
                 )
             }
+        )
+        Text(
+            text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
