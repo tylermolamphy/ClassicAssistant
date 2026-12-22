@@ -839,6 +839,31 @@ class VoiceAssistantTest {
         assertFalse("Key must not be stored in plain text", "sk-or-secret" in stored)
     }
 
+    @Test
+    fun openSettings_startsAtTheVoiceSection_onceACalendarIsChosen() {
+        fun top() = compose.onNodeWithTag("voiceSettings").fetchSemanticsNode().positionInWindow.y
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitForText("Events will be saved to \"Voice Test\"")
+            compose.waitForIdle()
+            compose.onNodeWithText("Select default calendar").assertIsDisplayed()
+        }
+        ActivityScenario.launch<MainActivity>(MainActivity.voiceSettingsIntent(context)).use {
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("Select default calendar").fetchSemanticsNodes()
+                    .singleOrNull()?.boundsInRoot?.isEmpty == true
+            }
+            compose.onNodeWithText("Voice assistant").assertIsDisplayed()
+            assertTrue("Voice section at ${top()}", top() >= 0)
+        }
+        // Choosing one is at the top
+        runBlocking { preferences.setSelectedCalendarId(-1) }
+        ActivityScenario.launch<MainActivity>(MainActivity.voiceSettingsIntent(context)).use {
+            waitForText("Voice Test")
+            compose.waitForIdle()
+            compose.onNodeWithText("Select default calendar").assertIsDisplayed()
+        }
+    }
+
     /** Not a tap at a position, as the keyboard may be sliding in and moving everything up. */
     private fun SemanticsNodeInteraction.clickWhileTyping() = performSemanticsAction(SemanticsActions.OnClick)
 

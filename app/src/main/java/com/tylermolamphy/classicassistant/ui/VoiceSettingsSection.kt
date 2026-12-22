@@ -13,32 +13,22 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -70,10 +60,9 @@ import com.tylermolamphy.classicassistant.viewmodel.KeyCheck
 import com.tylermolamphy.classicassistant.viewmodel.VoiceSettingsViewModel
 import java.time.format.DateTimeFormatter
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun VoiceSettingsScreen(
-    onBack: () -> Unit,
+fun VoiceSettingsSection(
+    modifier: Modifier = Modifier,
     viewModel: VoiceSettingsViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -96,125 +85,88 @@ fun VoiceSettingsScreen(
         )
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Voice assistant") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                )
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Voice assistant", style = MaterialTheme.typography.titleLarge)
+
+        PendingSection(pending, viewModel::retryPending, viewModel::discard)
+
+        SectionTitle("Setup")
+        SetupRow(
+            done = setup.isAssistant,
+            title = "Default assistant",
+            detail = if (setup.isAssistant) {
+                "If holding power doesn't open it, look for the power or side button in your phone's settings."
+            } else {
+                "Choose ClassicAssistant as the digital assistant app."
+            },
+            action = if (setup.isAssistant) "Change" else "Choose"
+        ) { context.open(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS), Intent(Settings.ACTION_SETTINGS)) }
+        SetupRow(
+            done = setup.microphone,
+            title = "Microphone",
+            detail = "Only used while the assistant is open.",
+            action = if (setup.microphone) null else "Allow"
+        ) { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            SetupRow(
+                done = setup.notifications,
+                title = "Notifications",
+                detail = "Tells you when something is added later.",
+                action = if (setup.notifications) null else "Allow"
+            ) { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
+
+        HorizontalDivider()
+        SectionTitle("OpenRouter")
+        Text(
+            "Turns your speech into text and works out what to add. Recordings, and text you share to this app, " +
+                "are sent to OpenRouter and the companies running the models, limited to those that don't collect your data.",
+            style = MaterialTheme.typography.bodyMedium
+        )
+        KeyField(
+            label = "OpenRouter API key",
+            tag = "openRouterKey",
+            isSaved = config?.openRouterKey != null,
+            check = openRouterCheck,
+            onSave = viewModel::saveOpenRouterKey,
+            onTest = { viewModel.checkOpenRouter() },
+            onRemove = viewModel::removeOpenRouterKey
+        )
+
+        HorizontalDivider()
+        SectionTitle("TickTick")
+        Text(
+            "Where tasks go. Create a token in the TickTick web app under Settings > Account > API Token.",
+            style = MaterialTheme.typography.bodyMedium
+        )
+        KeyField(
+            label = "TickTick API token",
+            tag = "tickTickToken",
+            isSaved = config?.tickTickToken != null,
+            check = tickTickCheck,
+            onSave = viewModel::saveTickTickToken,
+            onTest = { viewModel.checkTickTick() },
+            onRemove = viewModel::removeTickTickToken
+        )
+        if (config?.tickTickToken != null) {
+            ProjectPicker(
+                selected = config?.tickTickProjectName.orEmpty(),
+                projects = projects,
+                onOpen = { if (projects.isEmpty()) viewModel.checkTickTick() },
+                onSelect = viewModel::selectProject
             )
         }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                "Hold the power button, say something like “dentist Tuesday at 3” or “buy milk”, " +
-                    "and it's added to your calendar or TickTick.",
-                style = MaterialTheme.typography.bodyMedium
-            )
 
-            PendingSection(pending, viewModel::retryPending, viewModel::discard)
-
-            SectionTitle("Setup")
-            SetupRow(
-                done = setup.isAssistant,
-                title = "Default assistant",
-                detail = if (setup.isAssistant) {
-                    "If holding power doesn't open it, look for the power or side button in your phone's settings."
-                } else {
-                    "Choose ClassicAssistant as the digital assistant app."
-                },
-                action = if (setup.isAssistant) "Change" else "Choose"
-            ) { context.open(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS), Intent(Settings.ACTION_SETTINGS)) }
-            SetupRow(
-                done = setup.microphone,
-                title = "Microphone",
-                detail = "Only used while the assistant is open.",
-                action = if (setup.microphone) null else "Allow"
-            ) { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                SetupRow(
-                    done = setup.notifications,
-                    title = "Notifications",
-                    detail = "Tells you when something is added later.",
-                    action = if (setup.notifications) null else "Allow"
-                ) { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-            }
-            SetupRow(
-                done = setup.calendar != null,
-                title = "Calendar",
-                detail = setup.calendar?.let { "Events go to $it." } ?: "Choose one on the previous screen.",
-                action = if (setup.calendar == null) "Go back" else null,
-                onClick = onBack
-            )
-
+        viewModel.corrections?.let { rows ->
             HorizontalDivider()
-            SectionTitle("OpenRouter")
-            Text(
-                "Turns your speech into text and works out what to add. Recordings, and text you share to this app, " +
-                    "are sent to OpenRouter " +
-                    "and the companies running the models, limited to those that don't collect your data.",
-                style = MaterialTheme.typography.bodyMedium
+            CorrectionsSection(
+                rows, viewModel::addCorrection, viewModel::editCorrection, viewModel::removeCorrection
             )
-            KeyField(
-                label = "OpenRouter API key",
-                tag = "openRouterKey",
-                isSaved = config?.openRouterKey != null,
-                check = openRouterCheck,
-                onSave = viewModel::saveOpenRouterKey,
-                onTest = { viewModel.checkOpenRouter() },
-                onRemove = viewModel::removeOpenRouterKey
-            )
+        }
 
+        config?.let { current ->
             HorizontalDivider()
-            SectionTitle("TickTick")
-            Text(
-                "Where tasks go. Create a token in the TickTick web app under Settings > Account > API Token.",
-                style = MaterialTheme.typography.bodyMedium
-            )
-            KeyField(
-                label = "TickTick API token",
-                tag = "tickTickToken",
-                isSaved = config?.tickTickToken != null,
-                check = tickTickCheck,
-                onSave = viewModel::saveTickTickToken,
-                onTest = { viewModel.checkTickTick() },
-                onRemove = viewModel::removeTickTickToken
-            )
-            if (config?.tickTickToken != null) {
-                ProjectPicker(
-                    selected = config?.tickTickProjectName.orEmpty(),
-                    projects = projects,
-                    onOpen = { if (projects.isEmpty()) viewModel.checkTickTick() },
-                    onSelect = viewModel::selectProject
-                )
-            }
-
-            viewModel.corrections?.let { rows ->
-                HorizontalDivider()
-                CorrectionsSection(
-                    rows, viewModel::addCorrection, viewModel::editCorrection, viewModel::removeCorrection
-                )
-            }
-
-            config?.let { current ->
-                HorizontalDivider()
-                ModelSection(current.speechModel, current.textModel, viewModel::saveModels)
-            }
+            ModelSection(current.speechModel, current.textModel, viewModel::saveModels)
         }
     }
 }

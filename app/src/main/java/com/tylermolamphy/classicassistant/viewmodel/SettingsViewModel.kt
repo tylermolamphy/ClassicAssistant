@@ -1,11 +1,9 @@
 package com.tylermolamphy.classicassistant.viewmodel
 
-import android.Manifest
 import android.app.Application
-import android.content.pm.PackageManager
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.tylermolamphy.classicassistant.assist.hasCalendarPermission
 import com.tylermolamphy.classicassistant.data.CalendarRepository
 import com.tylermolamphy.classicassistant.data.PreferencesRepository
 import com.tylermolamphy.classicassistant.model.CalendarInfo
@@ -13,6 +11,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -21,40 +21,29 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val calendarRepository = CalendarRepository(application.contentResolver)
     private val preferencesRepository = PreferencesRepository(application)
 
-    private val _calendars = MutableStateFlow<List<CalendarInfo>>(emptyList())
-    val calendars: StateFlow<List<CalendarInfo>> = _calendars.asStateFlow()
+    private val _calendars = MutableStateFlow<List<CalendarInfo>?>(null)
+    /** Null until loaded. */
+    val calendars: StateFlow<List<CalendarInfo>?> = _calendars.asStateFlow()
 
     val selectedCalendarId: StateFlow<Long?> = preferencesRepository.selectedCalendarId
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    private val _permissionGranted = MutableStateFlow(false)
+    private val _permissionGranted = MutableStateFlow(application.hasCalendarPermission())
     val permissionGranted: StateFlow<Boolean> = _permissionGranted.asStateFlow()
 
-    init {
-        val ctx = getApplication<Application>()
-        val readGranted = ContextCompat.checkSelfPermission(
-            ctx, Manifest.permission.READ_CALENDAR
-        ) == PackageManager.PERMISSION_GRANTED
-        val writeGranted = ContextCompat.checkSelfPermission(
-            ctx, Manifest.permission.WRITE_CALENDAR
-        ) == PackageManager.PERMISSION_GRANTED
-        if (readGranted && writeGranted) {
-            _permissionGranted.value = true
-            loadCalendars()
-        }
+    /** Call when the screen is shown: access and calendars can change while the user is elsewhere. */
+    fun refresh() {
+        _permissionGranted.value = getApplication<Application>().hasCalendarPermission()
+        if (!_permissionGranted.value) return
+        viewModelScope.launch { _calendars.value = calendarRepository.getCalendars() }
     }
 
-    fun onPermissionResult(granted: Boolean) {
-        _permissionGranted.value = granted
-        if (granted) {
-            loadCalendars()
-        }
-    }
-
-    fun loadCalendars() {
-        viewModelScope.launch {
-            _calendars.value = calendarRepository.getCalendars()
-        }
+    /** Whether events have somewhere to go. Returns once [calendars] and [selectedCalendarId] are up to date. */
+    suspend fun hasUsableCalendar(): Boolean {
+        if (!getApplication<Application>().hasCalendarPermission()) return false
+        val chosen = preferencesRepository.selectedCalendarId.first() ?: return false
+        selectedCalendarId.first { it == chosen }
+        return calendars.filterNotNull().first().any { it.id == chosen }
     }
 
     fun selectCalendar(calendarId: Long) {

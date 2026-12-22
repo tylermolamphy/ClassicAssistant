@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -15,6 +16,7 @@ import androidx.test.rule.GrantPermissionRule
 import com.tylermolamphy.classicassistant.data.CalendarRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -101,6 +103,23 @@ class DefaultCalendarTest {
     }
 
     @Test
+    fun settingsScreen_hasEverythingOnOnePage_creditsLast() {
+        ActivityScenario.launch(MainActivity::class.java).use {
+            composeTestRule.waitUntil(5000) {
+                composeTestRule.onAllNodesWithText("CI Test Calendar").fetchSemanticsNodes().isNotEmpty() &&
+                    composeTestRule.onAllNodesWithText("Use defaults").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithText("Hold the power button", substring = true).assertIsDisplayed()
+            val tops = listOf(
+                "Select default calendar", "Voice assistant", "Setup", "OpenRouter", "TickTick",
+                "Word corrections", "Models", "by Tyler Molamphy", "View on GitHub"
+            ).map { composeTestRule.onNodeWithText(it).fetchSemanticsNode().positionInRoot.y }
+            assertEquals(tops.sorted(), tops)
+            composeTestRule.onNodeWithText("View on GitHub").performScrollTo().assertIsDisplayed()
+        }
+    }
+
+    @Test
     fun readOnlyCalendars_cantBeChosenOrUsed() {
         ActivityScenario.launch(MainActivity::class.java).use {
             composeTestRule.waitUntil(5000) {
@@ -126,7 +145,7 @@ class DefaultCalendarTest {
             }
 
             // Tap on the test calendar to select it
-            composeTestRule.onNodeWithText("CI Test Calendar").performClick()
+            composeTestRule.onNodeWithText("CI Test Calendar").performScrollTo().performClick()
 
             // Wait for async DataStore write + Flow emission to update the UI
             composeTestRule.waitUntil(5000) {
