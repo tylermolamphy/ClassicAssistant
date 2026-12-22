@@ -2,6 +2,9 @@ package com.tylermolamphy.classicassistant
 
 import com.tylermolamphy.classicassistant.assist.WordDetector
 import com.tylermolamphy.classicassistant.assist.WordDots
+import com.tylermolamphy.classicassistant.assist.danceX
+import com.tylermolamphy.classicassistant.assist.flowAlong
+import com.tylermolamphy.classicassistant.assist.isInRow
 import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -46,10 +49,36 @@ class ListeningDotsTest {
         val levels = quiet + word
         repeat(3 * levels.size) { words.heard(levels[it % levels.size], it * 30L) }
         assertEquals(3 * WordDots.DOTS_PER_WORD, words.dots.size)
+        assertEquals(3, words.count)
 
         repeat(200 * levels.size) { words.heard(levels[it % levels.size], 10_000 + it * 30L) }
-        assertEquals(WordDots.MAX_DOTS, words.dots.size)
+        val staying = words.dots.filterNot { it.isLeaving }
+        assertEquals(WordDots.MAX_DOTS, staying.size)
+        assertEquals(words.dots.takeLast(WordDots.MAX_DOTS), staying)
         assertEquals(words.dots.size, words.dots.map { it.id }.toSet().size)
         assertTrue(words.dots.all { it.x in 0f..1f && it.y in 0f..1f })
+    }
+
+    @Test
+    fun `dots dance in the middle 70 percent`() {
+        assertEquals(150f + 11f, danceX(0f, 1000f, 11f), 0.01f)
+        assertEquals(500f, danceX(0.5f, 1000f, 11f), 0.01f)
+        assertEquals(850f - 11f, danceX(1f, 1000f, 11f), 0.01f)
+    }
+
+    @Test
+    fun `each of the first five words takes one dot from the row`() {
+        assertEquals(listOf(5, 4, 3, 2, 1, 0, 0), (0..6).map { words -> (0 until 5).count { isInRow(it, words) } })
+    }
+
+    @Test
+    fun `dots start and end together, and never pass the front of the line`() {
+        for (lag in listOf(0f, 0.3f, 0.6f)) {
+            assertEquals(0f, flowAlong(0f, lag), 0f)
+            assertEquals(1f, flowAlong(1f, lag), 0f)
+            val places = (0..100).map { flowAlong(it / 100f, lag) }
+            assertEquals(places.sorted(), places)
+            assertTrue(places.withIndex().all { (step, place) -> place <= step / 100f })
+        }
     }
 }
