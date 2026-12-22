@@ -9,7 +9,6 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -51,7 +50,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -473,38 +471,15 @@ private fun Detail(text: String) = Text(
 
 @Composable
 private fun ListeningContent(level: StateFlow<Float>, isListening: Boolean) {
-    // Only the orb shows. Screen readers are told what to do once the microphone is on.
-    ListeningOrb(
+    // Only the dots show. Screen readers are told what to do once the microphone is on.
+    ListeningDots(
         level,
-        Modifier.clearAndSetSemantics {
-            testTag = "listeningOrb"
+        isListening,
+        Modifier.fillMaxWidth().height(COMPACT_HEIGHT).clearAndSetSemantics {
+            testTag = "listeningDots"
             if (isListening) contentDescription = LISTENING_DESCRIPTION
         }
     )
-}
-
-/** Breathes gently and grows with the user's voice. */
-@Composable
-private fun ListeningOrb(level: StateFlow<Float>, modifier: Modifier = Modifier) {
-    val loudness by level.collectAsState()
-    val voice by animateFloatAsState(loudness, tween(90), label = "voice")
-    val breath by rememberInfiniteTransition(label = "breath").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1_100), RepeatMode.Reverse),
-        label = "breath"
-    )
-    val colors = listOf(
-        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.22f),
-        MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f),
-        MaterialTheme.colorScheme.primary
-    )
-    Canvas(modifier.size(COMPACT_HEIGHT)) {
-        val full = size.minDimension / 2
-        drawCircle(colors[0], full * (0.50f + 0.06f * breath + 0.44f * voice))
-        drawCircle(colors[1], full * (0.42f + 0.04f * breath + 0.28f * voice))
-        drawCircle(colors[2], full * (0.32f + 0.02f * breath + 0.10f * voice))
-    }
 }
 
 /** A wave while the recording is being sent, then a stream of digits while waiting for replies. */

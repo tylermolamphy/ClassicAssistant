@@ -722,7 +722,7 @@ class VoiceAssistantTest {
         replyGate = CountDownLatch(1)
         understandGate = CountDownLatch(1)
         launch().use {
-            compose.waitUntil(10_000) { partIsShown("listeningOrb") }
+            compose.waitUntil(10_000) { partIsShown("listeningDots") }
             compose.waitForIdle()
             val listening = panelHeight()
             var navigationBar = 0f
@@ -804,14 +804,14 @@ class VoiceAssistantTest {
     }
 
     @Test
-    fun listening_showsOnlyTheOrb() {
+    fun listening_showsOnlyTheDots() {
         recordGate = CountDownLatch(1)
         launch().use {
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithContentDescription("Listening", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
             assertTrue(words().toString(), words().isEmpty())
-            panelPart("listeningOrb").assertIsDisplayed()
+            panelPart("listeningDots").assertIsDisplayed()
         }
     }
 
