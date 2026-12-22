@@ -373,6 +373,17 @@ jobs:
         with:
           results-glob: "/tmp/test-results-run1/connected/*/TEST-*.xml /tmp/test-results-run2/connected/*/TEST-*.xml /tmp/test-results-run3/connected/*/TEST-*.xml /tmp/test-results-run4/connected/*/TEST-*.xml app/build/outputs/androidTest-results/connected/*/TEST-*.xml"
 
+      # Says why a test failed, which the job's log doesn't
+      - name: Upload instrumented test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: emulator-test-results-${{ matrix.api-level }}
+          path: |
+            /tmp/test-results-run*
+            app/build/outputs/androidTest-results
+          retention-days: 7
+
       - name: Upload screenshots
         if: "!cancelled()"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

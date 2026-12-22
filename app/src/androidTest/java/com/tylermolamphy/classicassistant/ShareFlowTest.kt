@@ -184,13 +184,17 @@ class ShareFlowTest {
         answerWithLunch()
         share("Lunch tomorrow at 1pm at Joe’s").use { scenario ->
             waitForText("Event added to Share Test")
-            val shown = System.nanoTime()
+            // The panel's delays follow the test clock, which can run faster than real time
+            val shown = compose.mainClock.currentTime
             compose.onNodeWithText("Lunch").assertExists()
             compose.onNodeWithText("Joe’s", substring = true).assertExists()
             compose.onNodeWithText("Open in Google Calendar").assertExists()
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithText("Lunch").fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+            }
+            val visibleMs = compose.mainClock.currentTime - shown
+            assertTrue("Closed after $visibleMs ms", visibleMs in 2_500..4_500)
             waitUntilClosed(scenario)
-            val seconds = (System.nanoTime() - shown) / 1e9
-            assertTrue("Closed after $seconds s", seconds in 2.0..8.0)
         }
         assertEquals(
             listOf(Added("Lunch", "Lunch tomorrow at 1pm at Joe’s", tomorrow.atTime(13, 0), tomorrow.atTime(14, 0))), events()
