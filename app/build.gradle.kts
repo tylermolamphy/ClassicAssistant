@@ -21,7 +21,8 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = versionCodeProp
-        versionName = "1.5.3"
+        // Prereleases are named after their tag
+        versionName = System.getenv("VERSION_NAME") ?: "1.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -66,6 +67,10 @@ android {
     testOptions {
         // Lets code that only logs run in plain JUnit tests
         unitTests.isReturnDefaultValues = true
+        unitTests.all {
+            // Asks the real model, which needs a key and costs a little
+            if (System.getenv("OPENROUTER_API_KEY").isNullOrBlank()) it.exclude("**/SharedTextLiveTest*")
+        }
     }
 
     lint {
@@ -84,11 +89,9 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.navigation:navigation-compose:2.10.2")
     implementation("androidx.datastore:datastore-preferences:1.3.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.compose.material:material-icons-core")
-    implementation("io.coil-kt.coil3:coil-compose:3.1.0")
 
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

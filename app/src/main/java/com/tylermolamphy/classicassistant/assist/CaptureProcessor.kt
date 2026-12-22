@@ -155,9 +155,6 @@ class CaptureProcessor(
         }
     }
 
-    /** Forgets a recording, so that nothing more from it is added. */
-    suspend fun discard(captureId: String) = LOCK.withLock { store.remove(captureId) }
-
     private suspend fun run(
         initial: Capture,
         onSent: (Float) -> Unit,
@@ -175,7 +172,7 @@ class CaptureProcessor(
                 client.transcribe(store.readAudio(capture.id), config.speechModel, onSent)
             ).also {
                 capture = capture.copy(transcript = it)
-                store.update(capture)
+                if (!store.update(capture)) return Outcome.Nothing
             }
         if (transcript.isBlank()) {
             store.remove(capture.id)
@@ -184,9 +181,13 @@ class CaptureProcessor(
         onTranscript(transcript)
 
         if (capture.entries == null) {
-            val items = IntentExtractor.extract(client, config.textModel, transcript, capture.spokenAtTime)
+            val items = if (capture.isShared) {
+                listOfNotNull(SharedTextExtractor.extract(client, config.textModel, transcript, capture.spokenAtTime))
+            } else {
+                IntentExtractor.extract(client, config.textModel, transcript, capture.spokenAtTime)
+            }
             capture = capture.copy(entries = items.map { Entry(it) })
-            store.update(capture)
+            if (!store.update(capture)) return Outcome.Nothing
         }
         if (capture.entries.isNullOrEmpty()) {
             store.remove(capture.id)
@@ -204,6 +205,8 @@ class CaptureProcessor(
         val progress = Progress(capture)
         val saved = sortedMapOf<Int, SavedItem>()
         val rejected = sortedMapOf<Int, Rejected>()
+        /** Added just as the capture was discarded, and couldn't be removed again. */
+        val stuck = mutableListOf<SavedItem>()
         var failure: ServiceException? = null
         var tickTickDown = false
         // Timers are already running late, so don't let them wait for the network
@@ -215,20 +218,26 @@ class CaptureProcessor(
             if (isTask && tickTickDown) continue
 
             currentCoroutineContext().ensureActive()
+            if (!store.contains(capture.id)) break
             try {
                 // Not cancellable: stopping between saving and noting it would add it twice
-                saved[index] = withContext(NonCancellable) {
+                withContext(NonCancellable) {
                     val item = when (entry.item.type) {
                         SpokenItem.Type.TASK -> saveTask(index, progress, config)
                         SpokenItem.Type.EVENT -> saveEvent(index, progress, capture)
                         SpokenItem.Type.TIMER, SpokenItem.Type.ALARM -> sendToClock(index, entry.item)
                     }
-                    progress.update(index) { it.copy(ref = item.ref) }
+                    val noted = progress.update(index) { it.copy(ref = item.ref, destination = item.destination) }
+                    // Discarded while it was being added, so nobody else knows about it
+                    if (!noted && removed(item)) return@withContext
+                    if (!noted) stuck += item
+                    saved[index] = item
                     onSaved(item)
-                    item
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: Discarded) {
+                break
             } catch (e: Exception) {
                 val error = e.asServiceException()
                 if (entry.item.isForClock) {
@@ -243,8 +252,15 @@ class CaptureProcessor(
             }
         }
 
+        val wanted = if (failure == null) store.finish(capture.id) else store.contains(capture.id)
+        if (!wanted) {
+            // What was added before it was discarded stays, unless it is being undone
+            val undone = store.wasTakenBack(capture.id)
+            val left = if (undone) stuck else saved.values.toList()
+            val refused = if (undone) emptyList() else rejected.values.toList()
+            return if (left.isEmpty() && refused.isEmpty()) Outcome.Nothing else Outcome.Saved(left, rejected = refused)
+        }
         if (failure == null) {
-            store.remove(capture.id)
             return if (saved.isEmpty() && rejected.isEmpty()) Outcome.Nothing
             else Outcome.Saved(saved.values.toList(), rejected = rejected.values.toList())
         }
@@ -254,15 +270,32 @@ class CaptureProcessor(
         return Outcome.Saved(saved.values.toList(), Unsaved(progress.unsavedCount, reason), rejected.values.toList())
     }
 
+    private suspend fun removed(item: SavedItem): Boolean = try {
+        undo(item.ref)
+        true
+    } catch (e: ServiceException) {
+        Log.w("CaptureProcessor", "Couldn't remove a discarded item", e)
+        false
+    }
+
+    /** Thrown instead of adding something from a capture that was discarded. */
+    private class Discarded : Exception()
+
     /** The entries of a capture, stored again after every change. */
     private inner class Progress(private var capture: Capture) {
         val entries: List<Entry> get() = capture.entries.orEmpty()
         val unsavedCount: Int get() = capture.unsaved.size
         val spokenAt = capture.spokenAtTime
 
-        fun update(index: Int, change: (Entry) -> Entry) {
+        /** Returns false if the capture was discarded. */
+        fun update(index: Int, change: (Entry) -> Entry): Boolean {
             capture = capture.copy(entries = entries.mapIndexed { i, entry -> if (i == index) change(entry) else entry })
-            store.update(capture)
+            return store.update(capture)
+        }
+
+        /** Notes that an entry is about to be added, unless the capture was discarded. */
+        fun begin(index: Int, change: (Entry) -> Entry) {
+            if (!update(index, change)) throw Discarded()
         }
     }
 
@@ -282,7 +315,7 @@ class CaptureProcessor(
     private fun Exception.asServiceException(): ServiceException {
         if (this is ServiceException) return this
         Log.e("CaptureProcessor", "Failed to process recording", this)
-        return ServiceException("Something went wrong with this recording.", retryable = false, cause = this)
+        return ServiceException("Something went wrong while adding this.", retryable = false, cause = this)
     }
 
     private suspend fun saveEvent(index: Int, progress: Progress, capture: Capture): SavedItem {
@@ -303,7 +336,7 @@ class CaptureProcessor(
         }
         val (id, calendar) = existing ?: run {
             val newest = events.newestId()
-            progress.update(index) { it.copy(eventsBefore = newest) }
+            progress.begin(index) { it.copy(eventsBefore = newest) }
             events.save(event)
         }
         return SavedItem(item, calendar, SavedRef.Event(id))
@@ -346,7 +379,7 @@ class CaptureProcessor(
         val task = entry.item.toTask(progress.spokenAt.zone, config.tickTickProjectId)
         val existing = if (entry.submitted) findSubmitted(client, task, progress) else null
         val saved = existing ?: run {
-            progress.update(index) { it.copy(submitted = true) }
+            progress.begin(index) { it.copy(submitted = true) }
             client.createTask(task)
         }
         val id = saved.id

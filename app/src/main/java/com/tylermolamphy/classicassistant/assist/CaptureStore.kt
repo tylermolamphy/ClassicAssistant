@@ -20,12 +20,14 @@ data class Entry(
     val eventsBefore: Long? = null,
     /** Set once it has been added. */
     val ref: SavedRef? = null,
+    /** The name of the calendar or list it was added to. Set together with [ref]. */
+    val destination: String = "",
     /** Why it can't be done and won't be retried, or null. Only for timers and alarms. */
     val rejected: String? = null
 )
 
 /**
- * A recording that hasn't been (completely) added yet, with the steps finished so far so that a retry
+ * A recording or shared text that hasn't been (completely) added yet, with the steps finished so far so that a retry
  * continues where the last attempt stopped.
  */
 @Serializable
@@ -34,6 +36,8 @@ data class Capture(
     /** When and in which zone it was spoken, so "tomorrow" stays right on a late retry. */
     val spokenAt: String,
     val transcript: String? = null,
+    /** Whether [transcript] is text shared from another app rather than speech. There is no audio then. */
+    val isShared: Boolean = false,
     /** What was asked for, or null if that isn't known yet. */
     val entries: List<Entry>? = null,
     val attempts: Int = 0,
@@ -50,14 +54,32 @@ data class Capture(
     val spokenAtTime: ZonedDateTime get() = ZonedDateTime.parse(spokenAt)
 }
 
-/** Keeps pending [Capture]s in [directory] as `<id>.json` plus `<id>.wav`. */
+/** Keeps pending [Capture]s in [directory] as `<id>.json`, plus `<id>.wav` for recordings. */
 class CaptureStore(private val directory: File) {
+    /**
+     * What came of finished captures, so that it can still be taken back. Only a screen that is
+     * open asks for this, so it needn't outlive the app, and the last few are enough.
+     */
+    private val finished = object : LinkedHashMap<String, List<Entry>>() {
+        override fun removeEldestEntry(eldest: Map.Entry<String, List<Entry>>) = size > MAX_FINISHED
+    }
+    private val takenBack = mutableSetOf<String>()
 
     @Synchronized
     fun add(wav: ByteArray, spokenAt: ZonedDateTime): Capture {
         directory.mkdirs()
         val capture = Capture(id = UUID.randomUUID().toString(), spokenAt = spokenAt.toString())
         writeAtomically(wavFile(capture.id), wav)
+        write(capture)
+        return capture
+    }
+
+    @Synchronized
+    fun addText(text: String, sharedAt: ZonedDateTime): Capture {
+        directory.mkdirs()
+        val capture = Capture(
+            id = UUID.randomUUID().toString(), spokenAt = sharedAt.toString(), transcript = text, isShared = true
+        )
         write(capture)
         return capture
     }
@@ -73,11 +95,39 @@ class CaptureStore(private val directory: File) {
 
     fun readAudio(id: String): ByteArray = wavFile(id).readBytes()
 
-    /** Does nothing if the capture was removed in the meantime, e.g. discarded by the user. */
+    /** Returns false, storing nothing, if the capture was removed in the meantime, e.g. discarded by the user. */
     @Synchronized
-    fun update(capture: Capture) {
-        if (jsonFile(capture.id).exists()) write(capture)
+    fun update(capture: Capture): Boolean {
+        if (!contains(capture.id)) return false
+        write(capture)
+        return true
     }
+
+    @Synchronized
+    fun contains(id: String): Boolean = jsonFile(id).exists()
+
+    /** Removes a capture that is done. Returns false if it was already removed, e.g. discarded by the user. */
+    @Synchronized
+    fun finish(id: String): Boolean {
+        val capture = get(id) ?: return false
+        finished[id] = capture.entries.orEmpty()
+        remove(id)
+        return true
+    }
+
+    /** Removes a capture, finished or not, and returns what was added from it for the caller to undo. */
+    @Synchronized
+    fun takeBack(id: String): List<SavedItem> {
+        val entries = get(id)?.entries ?: finished[id]
+        remove(id)
+        finished.remove(id)
+        takenBack += id
+        return entries.orEmpty().mapNotNull { entry -> entry.ref?.let { SavedItem(entry.item, entry.destination, it) } }
+    }
+
+    /** Whether [takeBack] was called, so that whatever was added is being undone. */
+    @Synchronized
+    fun wasTakenBack(id: String): Boolean = id in takenBack
 
     @Synchronized
     fun remove(id: String) {
@@ -113,6 +163,7 @@ class CaptureStore(private val directory: File) {
     private fun wavFile(id: String) = File(directory, "$id.wav")
 
     private companion object {
+        const val MAX_FINISHED = 20
         val FORMAT = Json { ignoreUnknownKeys = true }
     }
 }

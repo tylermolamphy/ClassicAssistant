@@ -586,6 +586,23 @@ class VoiceAssistantTest {
     }
 
     @Test
+    fun undoAll_alsoRemovesWhatWasAddedInTheBackground() {
+        items = listOf(task("Buy milk"), dentist())
+        tickTickUp = false
+        launch().use {
+            waitForText("1 more item will be added when the connection works again.")
+            tickTickUp = true
+            // What the background retry does
+            val id = AssistGraph.captureStore(context).list().single().id
+            assertEquals(1, runBlocking { AssistGraph.processor(context).process(id) as Outcome.Saved }.items.size)
+            compose.onNodeWithText("Undo all").performClick()
+            waitForText("Removed")
+        }
+        assertTrue(eventTitles().isEmpty())
+        assertEquals(1, requests.count { it.startsWith("DELETE") && it.endsWith("/t1") })
+    }
+
+    @Test
     fun failedUndo_isExplained_andCanBeRetried() {
         items = listOf(task("Do dishes"), task("Take out trash"))
         launch().use {
@@ -820,6 +837,31 @@ class VoiceAssistantTest {
         assertEquals("sk-or-secret", runBlocking { preferences.voiceConfig.first() }.openRouterKey)
         val stored = context.filesDir.resolve("datastore/settings.preferences_pb").readBytes().decodeToString()
         assertFalse("Key must not be stored in plain text", "sk-or-secret" in stored)
+    }
+
+    @Test
+    fun openSettings_startsAtTheVoiceSection_onceACalendarIsChosen() {
+        fun top() = compose.onNodeWithTag("voiceSettings").fetchSemanticsNode().positionInWindow.y
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitForText("Events will be saved to \"Voice Test\"")
+            compose.waitForIdle()
+            compose.onNodeWithText("Select default calendar").assertIsDisplayed()
+        }
+        ActivityScenario.launch<MainActivity>(MainActivity.voiceSettingsIntent(context)).use {
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("Select default calendar").fetchSemanticsNodes()
+                    .singleOrNull()?.boundsInRoot?.isEmpty == true
+            }
+            compose.onNodeWithText("Voice assistant").assertIsDisplayed()
+            assertTrue("Voice section at ${top()}", top() >= 0)
+        }
+        // Choosing one is at the top
+        runBlocking { preferences.setSelectedCalendarId(-1) }
+        ActivityScenario.launch<MainActivity>(MainActivity.voiceSettingsIntent(context)).use {
+            waitForText("Voice Test")
+            compose.waitForIdle()
+            compose.onNodeWithText("Select default calendar").assertIsDisplayed()
+        }
     }
 
     /** Not a tap at a position, as the keyboard may be sliding in and moving everything up. */

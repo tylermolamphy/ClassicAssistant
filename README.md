@@ -4,9 +4,11 @@ ClassicAssistant is an Android app that replaces your phone's digital assistant:
 TickTick. It can also set timers and alarms. That's it, that's the app. 
 
 Oh, and it also registers as a share target so you can
-highlight text in any app, tap "Share", and instantly create a calendar event.
-A built-in natural language parser extracts the date, time, duration, location,
-and title from the shared text. 
+highlight text in any app, tap "Share", and it's added to your calendar. A small
+panel shows what was added, with buttons to undo it or open it in Google Calendar.
+
+Both need an [OpenRouter](https://openrouter.ai) key. What you say and the text you
+share are sent there to work out the event. If you're offline, events and tasks are added later.
 
 These were both stable features of Android until they [decided they know what's best for us.](https://arstechnica.com/ai/2026/08/google-plans-to-kill-assistant-on-your-phone-on-september-4/) So I asked Claude to make this for me. 
 

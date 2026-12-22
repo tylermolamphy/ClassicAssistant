@@ -15,9 +15,7 @@ import com.tylermolamphy.classicassistant.assist.Capture
 import com.tylermolamphy.classicassistant.assist.CaptureWorker
 import com.tylermolamphy.classicassistant.assist.VoiceConfig
 import com.tylermolamphy.classicassistant.assist.WordCorrection
-import com.tylermolamphy.classicassistant.assist.hasCalendarPermission
 import com.tylermolamphy.classicassistant.assist.hasPermission
-import com.tylermolamphy.classicassistant.data.CalendarRepository
 import com.tylermolamphy.classicassistant.data.PreferencesRepository
 import com.tylermolamphy.classicassistant.network.ServiceException
 import com.tylermolamphy.classicassistant.network.TickTickProject
@@ -38,9 +36,7 @@ import kotlinx.coroutines.withContext
 data class SetupStatus(
     val isAssistant: Boolean = false,
     val microphone: Boolean = false,
-    val notifications: Boolean = false,
-    /** Name of the chosen calendar, or null if none is usable. */
-    val calendar: String? = null
+    val notifications: Boolean = false
 )
 
 /** A row of the word corrections. [id] stays the same while it's edited. */
@@ -115,18 +111,11 @@ class VoiceSettingsViewModel(application: Application) : AndroidViewModel(applic
     fun refresh() {
         viewModelScope.launch {
             val app = getApplication<Application>()
-            val calendar = if (app.hasCalendarPermission()) {
-                preferences.selectedCalendarId.first()
-                    ?.let { CalendarRepository(app.contentResolver).getCalendarName(it) }
-            } else {
-                null
-            }
             _setup.value = SetupStatus(
                 isAssistant = isAssistant(),
                 microphone = app.hasPermission(Manifest.permission.RECORD_AUDIO),
                 notifications = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                    app.hasPermission(Manifest.permission.POST_NOTIFICATIONS),
-                calendar = calendar
+                    app.hasPermission(Manifest.permission.POST_NOTIFICATIONS)
             )
             loadPending()
         }

@@ -19,9 +19,10 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.tylermolamphy.classicassistant.MainActivity
 import com.tylermolamphy.classicassistant.R
+import com.tylermolamphy.classicassistant.validation.InputValidation
 import java.time.Duration
 
-/** Adds recordings that couldn't be added while the assistant screen was open. */
+/** Adds recordings and shared text that couldn't be added while the assistant screen was open. */
 class CaptureWorker(context: Context, parameters: WorkerParameters) :
     CoroutineWorker(context, parameters) {
 
@@ -31,6 +32,7 @@ class CaptureWorker(context: Context, parameters: WorkerParameters) :
         AssistGraph.captureStore(applicationContext).list()
             .filter { it.blockedReason == null }
             .forEach { capture ->
+                val needsAttention = "${if (capture.isShared) "A shared event" else "A recording"} needs your attention"
                 when (val outcome = processor.process(capture.id)) {
                     is Outcome.Saved -> {
                         if (outcome.items.isNotEmpty()) notifySaved(capture.id, outcome.items)
@@ -39,13 +41,17 @@ class CaptureWorker(context: Context, parameters: WorkerParameters) :
                         }
                         outcome.unsaved?.let { unsaved ->
                             if (unsaved.reason == null) retry = true
-                            else notify("${capture.id}-unsaved", "A recording needs your attention", unsaved.reason)
+                            else notify("${capture.id}-unsaved", needsAttention, unsaved.reason)
                         }
                     }
                     is Outcome.NotUnderstood ->
-                        notify(capture.id, "Nothing was added", "Heard: “${outcome.transcript}”")
+                        notify(
+                            capture.id, "Nothing was added",
+                            if (capture.isShared) "No event found in “${InputValidation.truncate(outcome.transcript, 200)}”"
+                            else "Heard: “${outcome.transcript}”"
+                        )
                     is Outcome.Blocked ->
-                        notify(capture.id, "A recording needs your attention", outcome.reason)
+                        notify(capture.id, needsAttention, outcome.reason)
                     Outcome.Later -> retry = true
                     Outcome.Nothing -> Unit
                 }

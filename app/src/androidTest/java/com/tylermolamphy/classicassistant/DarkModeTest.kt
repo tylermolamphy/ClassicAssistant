@@ -5,15 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.tylermolamphy.classicassistant.assist.ShareActivity
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -62,18 +60,6 @@ class DarkModeTest {
         }
     }
 
-    /** Wait until a node with [tag] is fully rendered and displayed. */
-    private fun waitUntilTagDisplayed(tag: String, timeoutMs: Long = 10_000) {
-        composeTestRule.waitUntil(timeoutMs) {
-            try {
-                composeTestRule.onNodeWithTag(tag).assertIsDisplayed()
-                true
-            } catch (_: AssertionError) {
-                false
-            }
-        }
-    }
-
     @Test
     fun settingsScreen_darkMode_displaysTopBar() {
         ActivityScenario.launch(MainActivity::class.java).use {
@@ -90,41 +76,12 @@ class DarkModeTest {
     }
 
     @Test
-    fun shareIntent_darkMode_showsConfirmScreen() {
-        val intent = Intent(
-            ApplicationProvider.getApplicationContext(),
-            MainActivity::class.java
-        ).apply {
-            action = Intent.ACTION_SEND
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, "Team meeting at 3pm")
-        }
-        ActivityScenario.launch<MainActivity>(intent).use {
-            waitUntilDisplayed("Confirm Event")
-
-            composeTestRule.onNode(hasText("Title")).assertIsDisplayed()
-            composeTestRule.onNode(hasText("Date")).performScrollTo().assertIsDisplayed()
-            composeTestRule.onNode(hasText("Location")).performScrollTo().assertIsDisplayed()
-            composeTestRule.onNodeWithText("Save").assertIsDisplayed()
-        }
-    }
-
-    @Test
-    fun shareIntent_darkMode_parsesFieldsCorrectly() {
-        val intent = Intent(
-            ApplicationProvider.getApplicationContext(),
-            MainActivity::class.java
-        ).apply {
-            action = Intent.ACTION_SEND
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, "Lunch tomorrow at noon")
-        }
-        ActivityScenario.launch<MainActivity>(intent).use {
-            waitUntilTagDisplayed("titleField")
-
-            composeTestRule.onNodeWithTag("saveButton").assertIsDisplayed()
-            composeTestRule.onNodeWithTag("cancelButton").assertIsDisplayed()
-        }
+    fun sharePanel_darkMode_isShown() {
+        val intent = Intent(ApplicationProvider.getApplicationContext(), ShareActivity::class.java)
+            .setAction(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_TEXT, " ")
+        ActivityScenario.launch<ShareActivity>(intent).use { waitUntilDisplayed("Nothing to add") }
     }
 
     @Test

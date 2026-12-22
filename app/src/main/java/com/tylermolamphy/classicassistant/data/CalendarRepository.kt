@@ -44,8 +44,6 @@ class CalendarRepository(private val contentResolver: ContentResolver) {
         calendars
     }
 
-    suspend fun canAddTo(calendarId: Long): Boolean = getCalendarName(calendarId) != null
-
     /**
      * Display name of the calendar, or null if it is not on this device or is read-only. Android
      * accepts events for a read-only calendar, but they would never sync.

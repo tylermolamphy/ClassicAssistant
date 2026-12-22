@@ -126,7 +126,9 @@ fun AssistPanel(
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
     onClose: () -> Unit,
-    onHidden: () -> Unit
+    onHidden: () -> Unit,
+    /** What the button that opens a single added item says. */
+    editLabel: String = "Edit"
 ) {
     // Don't slide in again after a rotation
     var wasShown by rememberSaveable { mutableStateOf(false) }
@@ -214,7 +216,7 @@ fun AssistPanel(
                             AssistState.Listening -> ListeningContent(level, isListening = true)
                             is AssistState.Thinking -> ThinkingContent(current)
                             is AssistState.Saved -> SavedContent(
-                                current, showDone, onUndo, onUndoAll, onEdit, onAddToCalendar, onRetry, onOpenSettings, onClose
+                                current, showDone, onUndo, onUndoAll, onEdit, onAddToCalendar, onRetry, onOpenSettings, onClose, editLabel
                             )
                             is AssistState.Message -> {
                                 Title(current.title)
@@ -271,7 +273,8 @@ private fun SavedContent(
     onAddToCalendar: (Rejected) -> Unit,
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    editLabel: String
 ) {
     val single = state.items.singleOrNull()
     if (state.items.isNotEmpty()) {
@@ -322,7 +325,7 @@ private fun SavedContent(
                 onClick = { onUndo(single.saved.ref) },
                 enabled = canUndo
             ) { Text(single.undoLabel()) }
-            TextButton(onClick = { onEdit(single.saved.ref) }, enabled = canUndo) { Text("Edit") }
+            TextButton(onClick = { onEdit(single.saved.ref) }, enabled = canUndo) { Text(editLabel) }
         }
         if (single == null && undoable.isNotEmpty() || state.unsaved != null) {
             TextButton(onClick = onUndoAll, enabled = canUndo || state.unsaved != null) { Text("Undo all") }
