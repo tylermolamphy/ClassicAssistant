@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -47,6 +48,9 @@ class MicrophoneRecorder(context: Context) : VoiceRecorder {
                 throw IOException("Microphone in use")
             }
             capture(recorder, onLevel, stopRequested)
+        } catch (e: CancellationException) {
+            // It is an IllegalStateException too, but nothing is wrong with the microphone
+            throw e
         } catch (e: IllegalStateException) {
             throw IOException("Microphone unavailable", e)
         } finally {

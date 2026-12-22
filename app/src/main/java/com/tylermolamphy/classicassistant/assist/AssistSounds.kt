@@ -45,7 +45,13 @@ class AssistSounds(context: Context) {
                 player.setOnCompletionListener { finish() }
                 player.setOnErrorListener { _, _, _ -> finish(); true }
                 continuation.invokeOnCancellation { player.release() }
-                player.start()
+                try {
+                    player.start()
+                } catch (e: IllegalStateException) {
+                    // Already released if the screen was closed in the meantime
+                    Log.w("AssistSounds", "Couldn't play a sound", e)
+                    finish()
+                }
             }
         }
     }
