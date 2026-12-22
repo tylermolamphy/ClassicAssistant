@@ -46,7 +46,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.compose.AsyncImage
 import com.tylermolamphy.classicassistant.BuildConfig
 import com.tylermolamphy.classicassistant.model.CalendarInfo
 import com.tylermolamphy.classicassistant.viewmodel.SettingsViewModel
@@ -223,45 +222,32 @@ private fun CalendarListItem(
 @Composable
 private fun AboutSection() {
     val context = LocalContext.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        AsyncImage(
-            model = "https://github.com/tylermolamphy.png",
-            contentDescription = "Developer avatar",
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
+    Column {
+        Text(
+            text = "by Tyler Molamphy",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            textDecoration = TextDecoration.Underline,
+            modifier = Modifier.clickable {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse("https://molamphy.net"))
+                )
+            }
         )
-        Spacer(modifier = Modifier.width(12.dp))
-        Column {
-            Text(
-                text = "by Tyler Molamphy",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                textDecoration = TextDecoration.Underline,
-                modifier = Modifier.clickable {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse("https://molamphy.net"))
+        Text(
+            text = "View on GitHub",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            textDecoration = TextDecoration.Underline,
+            modifier = Modifier.clickable {
+                context.startActivity(
+                    Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://github.com/tylermolamphy/ClassicAssistant/releases")
                     )
-                }
-            )
-            Text(
-                text = "View on GitHub",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                textDecoration = TextDecoration.Underline,
-                modifier = Modifier.clickable {
-                    context.startActivity(
-                        Intent(
-                            Intent.ACTION_VIEW,
-                            Uri.parse("https://github.com/tylermolamphy/ClassicAssistant/releases")
-                        )
-                    )
-                }
-            )
-        }
+                )
+            }
+        )
     }
 }
 
