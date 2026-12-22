@@ -40,11 +40,14 @@ abstract class CaptureViewModel(
     fun undoAll() {
         val shown = mutableState.value as? AssistState.Saved ?: return
         viewModelScope.launch {
-            if (shown.unsaved != null) {
-                processor.discard(shown.captureId)
-                updateSaved(shown.captureId) { it.copy(unsaved = null) }
+            // Also has what a background retry added since the card was shown
+            val added = withContext(Dispatchers.IO) { store.takeBack(shown.captureId) }
+            updateSaved(shown.captureId) { current ->
+                val known = current.items.map { it.saved.ref }
+                current.copy(items = current.items + added.filter { it.ref !in known }.map { SavedRow(it) }, unsaved = null)
             }
-            remove(shown.captureId, shown.items.map { it.saved.ref })
+            val current = mutableState.value as? AssistState.Saved ?: return@launch
+            remove(shown.captureId, current.items.map { it.saved.ref })
         }
     }
 

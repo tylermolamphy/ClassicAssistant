@@ -586,6 +586,23 @@ class VoiceAssistantTest {
     }
 
     @Test
+    fun undoAll_alsoRemovesWhatWasAddedInTheBackground() {
+        items = listOf(task("Buy milk"), dentist())
+        tickTickUp = false
+        launch().use {
+            waitForText("1 more item will be added when the connection works again.")
+            tickTickUp = true
+            // What the background retry does
+            val id = AssistGraph.captureStore(context).list().single().id
+            assertEquals(1, runBlocking { AssistGraph.processor(context).process(id) as Outcome.Saved }.items.size)
+            compose.onNodeWithText("Undo all").performClick()
+            waitForText("Removed")
+        }
+        assertTrue(eventTitles().isEmpty())
+        assertEquals(1, requests.count { it.startsWith("DELETE") && it.endsWith("/t1") })
+    }
+
+    @Test
     fun failedUndo_isExplained_andCanBeRetried() {
         items = listOf(task("Do dishes"), task("Take out trash"))
         launch().use {

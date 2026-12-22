@@ -4,8 +4,10 @@ import com.tylermolamphy.classicassistant.assist.Capture
 import com.tylermolamphy.classicassistant.assist.CaptureProcessor
 import com.tylermolamphy.classicassistant.assist.CaptureStore
 import com.tylermolamphy.classicassistant.assist.ClockApp
+import com.tylermolamphy.classicassistant.assist.Entry
 import com.tylermolamphy.classicassistant.assist.EventStore
 import com.tylermolamphy.classicassistant.assist.Outcome
+import com.tylermolamphy.classicassistant.assist.SavedItem
 import com.tylermolamphy.classicassistant.assist.SavedRef
 import com.tylermolamphy.classicassistant.assist.SpokenItem
 import com.tylermolamphy.classicassistant.assist.Unsaved
@@ -70,8 +72,10 @@ class CaptureProcessorTest {
                         it.startDate == event.startDate && it.startTime == event.startTime
                 }?.let { it.first to "Home" }
         var deleteError: Exception? = null
+        val deleted = mutableListOf<Long>()
         override suspend fun delete(eventId: Long): Boolean {
             deleteError?.let { throw it }
+            deleted += eventId
             return true
         }
     }
@@ -553,6 +557,89 @@ class CaptureProcessorTest {
         store.update(capture.copy(attempts = 1))
         assertNull(store.get(capture.id))
         assertEquals(Outcome.Nothing, process(capture))
+    }
+
+    /** Answers with [body], but only after the user did [first]. */
+    private fun answerAfter(body: String, first: () -> Unit) {
+        val dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                first()
+                return MockResponse().setBody(body)
+            }
+        }
+        server.dispatcher = dispatcher
+    }
+
+    @Test
+    fun `nothing is added if it is discarded while being understood`() {
+        val capture = share("Lunch tomorrow at 1pm")
+        answerAfter("""{"choices":[{"message":{"content":"${lunch.replace("\"", "\\\"")}"}}]}""") { store.remove(capture.id) }
+        assertEquals(Outcome.Nothing, process(capture))
+        assertTrue(events.saved.isEmpty() && store.list().isEmpty())
+    }
+
+    @Test
+    fun `discarding while an event is saved removes it and skips the rest`() {
+        val capture = capture()
+        replyTranscript("dentist and milk"); replyItems(event, task)
+        events.afterSave = { store.remove(capture.id) }
+        assertEquals(Outcome.Nothing, process(capture))
+        assertEquals(listOf(1L), events.deleted)
+        assertEquals(2, requests().size)
+        assertTrue(store.list().isEmpty())
+    }
+
+    @Test
+    fun `discarding while a task is sent removes it`() {
+        val capture = capture()
+        assertTrue(store.update(capture.copy(transcript = "milk", entries = listOf(Entry(SpokenItem(SpokenItem.Type.TASK, "Buy milk"))))))
+        answerAfter("""{"id":"t1","projectId":"inbox1","title":"Buy milk"}""") { store.remove(capture.id) }
+        assertEquals(Outcome.Nothing, process(capture))
+        assertEquals(listOf("POST", "DELETE"), requests().map { it.method })
+    }
+
+    @Test
+    fun `an item that can't be removed after discarding is still reported`() {
+        for (discard in listOf<(String) -> Unit>({ store.remove(it) }, { store.takeBack(it) })) {
+            val capture = capture()
+            replyTranscript("dentist"); replyItems(event)
+            events.deleteError = ServiceException("No access.", retryable = false)
+            events.afterSave = { discard(capture.id) }
+            assertEquals(listOf("Dentist"), process(capture).titles)
+        }
+    }
+
+    @Test
+    fun `what was added before discarding stays and is reported, unless it is undone`() {
+        for (undone in listOf(false, true)) {
+            events.saved.clear(); events.deleted.clear()
+            val capture = capture()
+            replyTranscript("two things"); replyItems(event, event.replace("Dentist", "Lunch"))
+            events.afterSave = {
+                if (events.saved.size == 2) {
+                    if (undone) assertEquals(listOf(SavedItem::class), store.takeBack(capture.id).map { it::class })
+                    else store.remove(capture.id)
+                }
+            }
+            val outcome = process(capture)
+            if (undone) assertEquals(Outcome.Nothing, outcome) else assertEquals(listOf("Dentist"), outcome.titles)
+            assertEquals(listOf(2L), events.deleted)
+        }
+    }
+
+    @Test
+    fun `items added by a later retry can be taken back`() {
+        val capture = capture()
+        replyTranscript("dentist and milk"); replyItems(event, task); reply("", 503)
+        assertEquals(Unsaved(1, null), (process(capture) as Outcome.Saved).unsaved)
+        reply("""{"tasks":[]}"""); replyCreated("t1", "Buy milk")
+        assertEquals(listOf("Buy milk"), process(capture).titles)
+        assertTrue(store.list().isEmpty())
+
+        val added = store.takeBack(capture.id)
+        assertEquals(listOf(SavedRef.Event(1), SavedRef.Task("inbox1", "t1")), added.map { it.ref })
+        assertEquals(listOf("Home", "Inbox"), added.map { it.destination })
+        assertTrue(store.takeBack(capture.id).isEmpty())
     }
 
     @Test
