@@ -696,10 +696,8 @@ class VoiceAssistantTest {
             var framesLeft = 60
             eachFrame(done = { timesShown.last() > 0 && --framesLeft == 0 }) {
                 timesShown += compose.onAllNodesWithContentDescription("Listening", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size
-                // It only listens once the sound that comes with the message has ended
-                if (timesShown.last() == 0) {
-                    compose.onNodeWithText("Try again").performSemanticsAction(SemanticsActions.OnClick)
-                }
+                // Once is enough, even if the sound that comes with the message is still playing
+                if (timesShown.size == 1) compose.onNodeWithText("Try again").performSemanticsAction(SemanticsActions.OnClick)
             }
             recordGate.countDown()
             // Getting ready looked the same as listening, so one was faded out while the other faded in
