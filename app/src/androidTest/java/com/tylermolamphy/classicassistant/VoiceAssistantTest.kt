@@ -37,6 +37,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.font.FontWeight
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
@@ -964,6 +965,45 @@ class VoiceAssistantTest {
         }
         val expected = listOf(WordCorrection("mosh pit", "Mazda 3"))
         compose.waitUntil(5_000) { runBlocking { preferences.wordCorrections.first() } == expected }
+    }
+
+    /** The parts of the only [text] on the panel that are bold. */
+    private fun boldIn(text: String): List<String> {
+        val shown = compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode()
+            .config[SemanticsProperties.Text].single()
+        return shown.spanStyles.filter { it.item.fontWeight == FontWeight.Bold }.map { shown.text.substring(it.start, it.end) }
+    }
+
+    @Test
+    fun correctedWords_areBold() {
+        runBlocking {
+            preferences.setWordCorrections {
+                listOf(WordCorrection("mosh pit", "Mazda"), WordCorrection("she's von", "Siobhan"), WordCorrection("cat", "Dentist"))
+            }
+        }
+        heard = "service the mosh pit at she's von's"
+        items = listOf(dentist().put("title", "Service the Mazda").put("location", "Siobhan's garage"))
+        launch().use {
+            waitForText("Event added to Voice Test")
+            assertEquals(listOf("Mazda"), boldIn("Service the Mazda"))
+            val details = compose.onNodeWithText("Siobhan's garage", substring = true, useUnmergedTree = true)
+                .fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+            assertEquals(listOf("Siobhan"), boldIn(details))
+        }
+
+        // The other correction wasn't needed, so its word isn't bold
+        items = listOf(dentist(), task("Wash the Mazda"))
+        launch().use {
+            waitForText("2 items added")
+            assertEquals(emptyList<String>(), boldIn("Dentist"))
+            assertEquals(listOf("Mazda"), boldIn("Wash the Mazda"))
+        }
+
+        items = listOf(JSONObject(mapOf("type" to "timer", "title" to "Mazda", "duration" to "")))
+        launch().use {
+            waitForText("Timer not started")
+            assertEquals(listOf("Mazda"), boldIn("Mazda"))
+        }
     }
 
     /** Android's regular expressions differ from those that the unit tests run with. */

@@ -17,6 +17,7 @@ import kotlinx.serialization.Serializable
  * An event always has a [date]; without a [startTime] it is all-day. For a task, [date] and
  * [startTime] are when it is due. For an alarm they are when it rings, unless it repeats on
  * [repeatDays]. A timer only has [seconds]. The [title] of a timer or alarm is blank if it wasn't named.
+ * [corrected] has what a [WordCorrection] put into the recording, whether or not this item uses it.
  */
 @Serializable
 data class SpokenItem(
@@ -29,7 +30,8 @@ data class SpokenItem(
     val location: String = "",
     val notes: String = "",
     val seconds: Int? = null,
-    val repeatDays: Set<DayOfWeek> = emptySet()
+    val repeatDays: Set<DayOfWeek> = emptySet(),
+    val corrected: Set<String> = emptySet()
 ) {
     enum class Type { EVENT, TASK, TIMER, ALARM }
 

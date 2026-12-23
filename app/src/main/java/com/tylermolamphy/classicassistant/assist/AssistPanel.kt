@@ -74,6 +74,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -286,7 +289,7 @@ private fun SavedContent(
         val details = single.details(showDestination = false)
         val title = single.saved.item.title
         // The heading already says that it's a timer or an alarm
-        Title(title.ifBlank { details.orEmpty() })
+        Title(if (title.isBlank()) details ?: AnnotatedString("") else single.saved.item.withBoldCorrections(title))
         if (title.isNotBlank()) details?.let { Detail(it) }
         single.error?.let { ErrorText(it) }
     } else if (state.items.isNotEmpty()) {
@@ -352,7 +355,8 @@ private fun RejectedItem(rejected: Rejected, onAddToCalendar: (Rejected) -> Unit
             style = MaterialTheme.typography.titleLarge,
             textAlign = TextAlign.Center
         )
-        listOfNotNull(item.title.ifBlank { null }, time).joinToString(" · ").ifEmpty { null }?.let { Detail(it) }
+        listOfNotNull(item.title.ifBlank { null }?.let(item::withBoldCorrections), time?.let(::AnnotatedString))
+            .joinWithDots()?.let { Detail(it) }
         ErrorText(rejected.reason, TextAlign.Center)
         val canBeEvent = item.type == SpokenItem.Type.ALARM && item.repeatDays.isEmpty() &&
             item.date != null && item.startTime != null
@@ -379,8 +383,10 @@ private fun SavedItemRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = title,
+                text = row.saved.item.withBoldCorrections(title),
                 style = MaterialTheme.typography.titleMedium,
+                // So that corrected words stand out
+                fontWeight = FontWeight.Normal,
                 textDecoration = if (row.status == SavedRow.Status.REMOVED) TextDecoration.LineThrough else null,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -432,14 +438,31 @@ private fun SavedRow.undoLabel(): String = when (status) {
 }
 
 @Composable
-private fun SavedRow.details(showDestination: Boolean): String? {
+private fun SavedRow.details(showDestination: Boolean): AnnotatedString? {
     val item = saved.item
     val time = item.describeWhen(DateFormat.is24HourFormat(LocalContext.current))
     return listOfNotNull(
-        if (time != null && item.type == SpokenItem.Type.TASK) "Due $time" else time,
-        item.location.ifBlank { null },
-        saved.destination.takeIf { showDestination }
-    ).joinToString(" · ").ifEmpty { null }
+        time?.let { AnnotatedString(if (item.type == SpokenItem.Type.TASK) "Due $it" else it) },
+        item.location.ifBlank { null }?.let(item::withBoldCorrections),
+        saved.destination.takeIf { showDestination }?.let(::AnnotatedString)
+    ).joinWithDots()
+}
+
+/** Null if there's nothing to join. */
+private fun List<AnnotatedString>.joinWithDots(): AnnotatedString? {
+    if (isEmpty()) return null
+    return buildAnnotatedString {
+        this@joinWithDots.forEachIndexed { index, part ->
+            if (index > 0) append(" · ")
+            append(part)
+        }
+    }
+}
+
+/** The [text], from this item, with only the words that a [WordCorrection] put there in bold. */
+internal fun SpokenItem.withBoldCorrections(text: String): AnnotatedString = buildAnnotatedString {
+    append(text)
+    text.placesOf(corrected).forEach { addStyle(SpanStyle(fontWeight = FontWeight.Bold), it.first, it.last + 1) }
 }
 
 @Composable
@@ -451,7 +474,10 @@ private fun ErrorText(text: String, textAlign: TextAlign = TextAlign.Start) = Te
 )
 
 @Composable
-private fun Title(text: String) = Text(
+private fun Title(text: String) = Title(AnnotatedString(text))
+
+@Composable
+private fun Title(text: AnnotatedString) = Text(
     text = text,
     style = MaterialTheme.typography.headlineSmall,
     textAlign = TextAlign.Center,
@@ -460,7 +486,10 @@ private fun Title(text: String) = Text(
 )
 
 @Composable
-private fun Detail(text: String) = Text(
+private fun Detail(text: String) = Detail(AnnotatedString(text))
+
+@Composable
+private fun Detail(text: AnnotatedString) = Text(
     text = text,
     style = MaterialTheme.typography.bodyLarge,
     color = MaterialTheme.colorScheme.onSurfaceVariant,

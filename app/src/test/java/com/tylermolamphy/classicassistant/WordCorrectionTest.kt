@@ -2,6 +2,7 @@ package com.tylermolamphy.classicassistant
 
 import com.tylermolamphy.classicassistant.assist.WordCorrection
 import com.tylermolamphy.classicassistant.assist.applyTo
+import com.tylermolamphy.classicassistant.assist.placesOf
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -24,6 +25,27 @@ class WordCorrectionTest {
         assertEquals("my dog in a category, concat cat2", correct("my cat in a category, concat cat2", "cat" to "dog"))
         assertEquals("caf\u00e9 and tea", correct("caf\u00e9 and caf", "caf" to "tea"))
         assertEquals("moshpit", correct("moshpit", "mosh pit" to "Mazda"))
+    }
+
+    @Test
+    fun `only replacements that made a difference are reported`() {
+        fun changed(text: String, vararg pairs: Pair<String, String>) = buildList {
+            pairs.map { (word, replacement) -> WordCorrection(word, replacement) }.applyTo(text) { add(it) }
+        }
+        val pairs = arrayOf("mosh pit" to " Mazda ", "tyler" to "Tyler", "cat" to "dog")
+        assertEquals(listOf("Mazda"), changed("Tyler, wash the mosh pit", *pairs))
+        assertEquals(listOf("Tyler"), changed("tyler", *pairs))
+        assertEquals(emptyList<String>(), changed("the Mazda", *pairs))
+    }
+
+    @Test
+    fun `corrected words are found only as whole words`() {
+        fun found(text: String, vararg words: String) = text.placesOf(words.toList()).map { text.substring(it) }
+        assertEquals(listOf("Mazda", "mazda"), found("Mazda's oil, mazda, Mazdas", "Mazda"))
+        assertEquals(listOf("new Mazda", "Mazda"), found("new Mazda or Mazda", "Mazda", "new Mazda"))
+        assertEquals(listOf("C++"), found("Learn C++ (c)", "C++"))
+        assertEquals(emptyList<String>(), found("Buy milk"))
+        assertEquals(emptyList<String>(), found("Buy milk", " "))
     }
 
     @Test
