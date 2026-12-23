@@ -101,7 +101,7 @@ class AssistLog(
         runCatching { FORMAT.decodeFromString(LogEntry.serializer(), file.readText()) }.getOrNull()
 
     companion object {
-        val KEPT_FOR: Duration = Duration.ofHours(48)
+        val KEPT_FOR: Duration = Duration.ofHours(1)
         const val DISCARDED = "Discarded"
         private const val MAX_TEXT_LENGTH = 1_000
         private val FORMAT = Json { ignoreUnknownKeys = true }
@@ -120,11 +120,14 @@ class LogCleaner(context: Context, parameters: WorkerParameters) : CoroutineWork
 
     companion object {
         private const val WORK_NAME = "log"
+        /** The shortest that Android allows. */
+        private val INTERVAL: Duration = Duration.ofMinutes(15)
 
         fun schedule(context: Context) {
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                WORK_NAME, ExistingPeriodicWorkPolicy.KEEP,
-                PeriodicWorkRequestBuilder<LogCleaner>(Duration.ofHours(6)).setInitialDelay(Duration.ofHours(6)).build()
+                // Replaces the slower schedule of versions before 1.9.2
+                WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE,
+                PeriodicWorkRequestBuilder<LogCleaner>(INTERVAL).setInitialDelay(AssistLog.KEPT_FOR).build()
             )
         }
     }

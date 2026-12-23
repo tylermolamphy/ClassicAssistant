@@ -753,7 +753,7 @@ class VoiceAssistantTest {
     }
 
     @Test
-    fun logs_showWhatWasHeardAddedAndRemoved() {
+    fun recents_showWhatWasHeardAddedAndRemoved() {
         heard = "dentist tomorrow at three"
         items = listOf(dentist())
         launch().use {
@@ -762,8 +762,8 @@ class VoiceAssistantTest {
             waitForText("Removed")
         }
         ActivityScenario.launch(MainActivity::class.java).use {
-            waitForText("Logs >")
-            compose.onNodeWithText("Logs >").performClick()
+            waitForText("Recents >")
+            compose.onNodeWithText("Recents >").performClick()
             waitForText("“dentist tomorrow at three”")
             compose.onNodeWithText("Added to Voice Test: Dentist", substring = true).assertIsDisplayed()
             compose.onNodeWithText("Removed: Dentist", substring = true).assertIsDisplayed()

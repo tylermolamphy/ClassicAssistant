@@ -96,7 +96,7 @@ fun SettingsScreen(
                 title = { Text("ClassicAssistant") },
                 actions = {
                     TextButton(onClick = { context.startActivity(Intent(context, LogsActivity::class.java)) }) {
-                        Text("Logs >", color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Text("Recents >", color = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
