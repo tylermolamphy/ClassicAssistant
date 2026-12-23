@@ -50,7 +50,10 @@ class AssistActivity : ComponentActivity() {
         setContent {
             ClassicAssistantTheme {
                 val state by viewModel.state.collectAsState()
-                BackHandler(onBack = ::slideAway)
+                BackHandler {
+                    viewModel.leave()
+                    slideAway()
+                }
                 AssistPanel(
                     visible = panelVisible,
                     state = state,
