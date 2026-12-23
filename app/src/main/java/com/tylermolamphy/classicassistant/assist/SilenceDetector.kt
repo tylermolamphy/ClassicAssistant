@@ -16,12 +16,13 @@ class SilenceDetector(
 ) {
     enum class State { LISTENING, FINISHED, NO_SPEECH }
 
-    /** Loudness of the last frame above the background, from 0 to 1. */
+    /** Loudness of the voice in the last frame, from 0 to 1. Only for showing: see [VoiceLevel]. */
     var level: Float = 0f
         private set
     var heardSpeech: Boolean = false
         private set
 
+    private val voice = VoiceLevel(frameMs)
     private var noiseFloorDb: Double? = null
     private var elapsedMs = 0
     private var voicedMs = 0
@@ -37,7 +38,7 @@ class SilenceDetector(
             minOf(db, previousFloor + FLOOR_RISE_DB_PER_SECOND * frameMs / 1000)
         }
         noiseFloorDb = floor
-        level = ((db - floor) / 35).coerceIn(0.0, 1.0).toFloat()
+        level = voice.heard(db)
         elapsedMs += frameMs
 
         if (db > floor + SPEECH_MARGIN_DB) {
