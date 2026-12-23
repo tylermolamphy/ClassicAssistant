@@ -7,6 +7,7 @@ import com.tylermolamphy.classicassistant.assist.WordDots
 import com.tylermolamphy.classicassistant.assist.danceX
 import com.tylermolamphy.classicassistant.assist.flowAlong
 import com.tylermolamphy.classicassistant.assist.isInRow
+import com.tylermolamphy.classicassistant.assist.waitingHop
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.random.Random
@@ -77,8 +78,8 @@ class ListeningDotsTest {
             new.forEach { dot ->
                 val parent = dot.parent
                 if (parent == null) {
-                    // The middle one of the row, which the fifth word takes
-                    assertTrue(words.count < 5)
+                    // The middle one of the row, which the third word takes
+                    assertTrue(words.count < 3)
                 } else {
                     assertTrue(!parent.isLeaving && parent.id < dot.id)
                     val others = words.dots.filter { it.id < dot.id && !it.isLeaving }.takeLast(WordDots.MAX_DOTS - 2)
@@ -152,8 +153,19 @@ class ListeningDotsTest {
     }
 
     @Test
-    fun `each of the first five words takes one dot from the row`() {
-        assertEquals(listOf(5, 4, 3, 2, 1, 0, 0), (0..6).map { words -> (0 until 5).count { isInRow(it, words) } })
+    fun `each of the first three words takes one dot from the row`() {
+        assertEquals(listOf(3, 2, 1, 0, 0), (0..4).map { words -> (0 until 3).count { isInRow(it, words) } })
+    }
+
+    @Test
+    fun `waiting dots hop from left to right, then rest`() {
+        val cycle = List(100) { it / 100f }
+        val tops = (0 until 3).map { index -> cycle.maxBy { waitingHop(index, it) } }
+        assertEquals(tops.sorted().distinct(), tops)
+        assertTrue(cycle.all { at -> (0 until 3).all { waitingHop(it, at) in 0f..1f } })
+        assertTrue(cycle.count { at -> (0 until 3).all { waitingHop(it, at) == 0f } } >= 25)
+        // Repeats without a jump
+        (0 until 3).forEach { assertEquals(waitingHop(it, 0f), waitingHop(it, 0.9999f), 0.01f) }
     }
 
     @Test

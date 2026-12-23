@@ -224,14 +224,24 @@ internal fun isInRow(index: Int, words: Int): Boolean = ROW_LEAVING_ORDER.indexO
  */
 internal fun flowAlong(sent: Float, lag: Float): Float = sent * (1 - lag * (1 - sent))
 
+/**
+ * How far up the dot at [index] in the row is while it waits for the user to speak, from 0 to 1.
+ * They hop one after the other and then rest, as [cycle] goes from 0 to 1.
+ */
+internal fun waitingHop(index: Int, cycle: Float): Float {
+    val since = (cycle - index * HOP_DELAY).mod(1f)
+    return if (since < HOP_LENGTH) sin(PI.toFloat() * since / HOP_LENGTH) else 0f
+}
+
 /** How high the line is at [along], from -1 to 1. Flat at both ends. */
 private fun waveHeight(along: Float, phase: Float): Float =
     sin(PI.toFloat() * along) * sin(2 * PI.toFloat() * (WAVES * along - phase))
 
 /**
- * A row of dots that dances once [isListening], higher the louder the user's voice is. Each word
- * adds more dots, which spring out of others to random places like neurons, and each of the first
- * ones takes a dot from the row. Until then the row is faint and still.
+ * Three dots, like an ellipsis. They're faint and still until [isListening], and then hop one after
+ * the other, as if to say "go on". Once the user speaks they dance, higher the louder the voice is.
+ * Each word adds more dots, which spring out of others to random places like neurons, and each of
+ * the first ones takes a dot from the row.
  *
  * The sticks between dots stretch with the voice and spring back when it pauses.
  *
@@ -270,6 +280,7 @@ internal fun VoiceStage(
     // These overshoot, so they're sometimes below 0 or above 1
     val voices = BOUNCES.map { animateFloatAsState(if (isSending) 0f else loudness, it, label = "voice") }
     val awake by animateFloatAsState(if (isListening || isSending) 1f else 0f, tween(300), label = "awake")
+    val waiting by animateFloatAsState(if (words.count == 0 && !isSending) 1f else 0f, tween(200), label = "waiting")
     val row = List(ROW_DOTS) { index ->
         animateFloatAsState(if (isInRow(index, words.count)) 1f else 0f, tween(400), label = "row")
     }
@@ -346,10 +357,15 @@ internal fun VoiceStage(
                 down.coerceIn(wordRadius(dot), size.height - wordRadius(dot))
             )
         }
-        fun rowPlace(index: Int) = Offset(
-            center.x + (index - (ROW_DOTS - 1) / 2f) * ROW_GAP.toPx(),
-            center.y + rowReach(index) * sin(rowAngle(index))
-        )
+        fun rowHop(index: Int) = waitingHop(index, (WAITING_CYCLES * phase).mod(1f))
+        fun rowPlace(index: Int): Offset {
+            val hop = -HOP_HEIGHT.toPx() * awake * rowHop(index)
+            val dance = rowReach(index) * sin(rowAngle(index))
+            return Offset(
+                center.x + (index - (ROW_DOTS - 1) / 2f) * ROW_GAP.toPx(),
+                center.y + waiting * hop + (1 - waiting) * dance
+            )
+        }
 
         // Below all dots. Gone by the time that the dots have gathered.
         words.dots.forEach { dot ->
@@ -373,8 +389,10 @@ internal fun VoiceStage(
         }
         row.forEachIndexed { index, shown ->
             if (shown.value == 0f) return@forEachIndexed
+            // While waiting, they light up as they hop
+            val lit = awake * (1 - waiting * (1 - rowHop(index)))
             drawDot(
-                primary.copy(alpha = (0.3f + 0.7f * awake) * shown.value),
+                primary.copy(alpha = (0.3f + 0.7f * lit) * shown.value),
                 (6.5f + 2.5f * rowVoice(index)).coerceIn(0f, MAX_RADIUS).dp.toPx(),
                 rowPlace(index),
                 lag = MAX_LAG * (ROW_DOTS - 1 - index) / ROW_DOTS,
@@ -401,9 +419,17 @@ private const val MAX_RADIUS = 12f
 /** The sticks between dots, at their most visible. */
 private const val STICK_ALPHA = 0.6f
 
-private const val ROW_DOTS = 5
-private val ROW_GAP = 28.dp
-private val ROW_LEAVING_ORDER = listOf(0, 4, 1, 3, 2)
+private const val ROW_DOTS = 3
+private val ROW_GAP = 24.dp
+/** The middle one is last, as the first words sprout from it. */
+private val ROW_LEAVING_ORDER = listOf(0, 2, 1)
+
+/** How often they all hop while the phase goes from 0 to 1. A whole number, so that it repeats without a jump. */
+private const val WAITING_CYCLES = 3
+private val HOP_HEIGHT = 10.dp
+/** As shares of a cycle. The rest of it, they rest. */
+private const val HOP_DELAY = 0.14f
+private const val HOP_LENGTH = 0.4f
 
 /** The wave, and the digits after it, are at most this wide. */
 internal val STAGE_WIDTH = 280.dp
