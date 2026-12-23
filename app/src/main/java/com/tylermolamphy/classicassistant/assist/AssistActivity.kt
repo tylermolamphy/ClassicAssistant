@@ -63,7 +63,7 @@ class AssistActivity : ComponentActivity() {
                     onUndoAll = viewModel::undoAll,
                     onEdit = ::edit,
                     onAddToCalendar = viewModel::addToCalendar,
-                    onRetry = viewModel::start,
+                    onRetry = viewModel::retry,
                     onOpenSettings = { openUnlocked(MainActivity.voiceSettingsIntent(this)) },
                     onClose = ::slideAway,
                     onHidden = ::close
@@ -105,7 +105,8 @@ class AssistActivity : ComponentActivity() {
 
     /**
      * While listening, volume up finishes and volume down cancels, so that it can be used with
-     * gloves. The volume doesn't change then. At other times the buttons work as usual.
+     * gloves. If that went wrong, volume up tries again and volume down closes. The volume doesn't
+     * change then. At other times the buttons work as usual.
      */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
@@ -114,9 +115,9 @@ class AssistActivity : ComponentActivity() {
         // Held down, it repeats
         if (keyCode in heldVolumeKeys) return true
         val handled = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-            viewModel.finishListening()
+            viewModel.finishListening() || offersRetry().also { if (it) viewModel.retry() }
         } else {
-            viewModel.cancelListening().also { if (it) slideAway() }
+            (viewModel.cancelListening() || offersRetry()).also { if (it) slideAway() }
         }
         if (!handled) return super.onKeyDown(keyCode, event)
         heldVolumeKeys += keyCode
@@ -133,6 +134,9 @@ class AssistActivity : ComponentActivity() {
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
         heldVolumeKeys.remove(keyCode) || super.onKeyUp(keyCode, event)
+
+    private fun offersRetry(): Boolean =
+        panelVisible && (viewModel.state.value as? AssistState.Message)?.canRetry == true
 
     /** Closes the screen once the panel has slid out. */
     private fun slideAway() {

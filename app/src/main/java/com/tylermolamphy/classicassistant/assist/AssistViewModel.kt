@@ -58,15 +58,33 @@ class AssistViewModel(application: Application) :
     private var job: Job? = null
     @Volatile private var stopRequested = false
     private var cancelledByUser = false
+    private var retryRequested = false
 
     /** Starts listening, unless it already is or a recording is still being handled. */
     fun start() {
         if (job?.isActive == true) return
-        stopRequested = false
         cancelledByUser = false
+        prepare()
+        job = viewModelScope.launch {
+            // Music stays paused in between
+            music.pausedDuring { do listenUnlessCancelled() while (retryRequested) }
+        }
+    }
+
+    /** Listens again. If the sound that comes with a result is still playing, that ends first. */
+    fun retry() {
+        if (job?.isActive != true) return start()
+        val state = mutableState.value
+        if (state !is AssistState.Message && state !is AssistState.Saved) return
+        prepare()
+        retryRequested = true
+    }
+
+    private fun prepare() {
+        stopRequested = false
+        retryRequested = false
         _level.value = 0f
         mutableState.value = AssistState.Starting
-        job = viewModelScope.launch { music.pausedDuring { listenUnlessCancelled() } }
     }
 
     /** The user tapped to say they're done. */
@@ -100,6 +118,7 @@ class AssistViewModel(application: Application) :
     }
 
     private suspend fun listenUnlessCancelled() {
+        retryRequested = false
         try {
             listenAndSave()
         } catch (e: CancellationException) {
