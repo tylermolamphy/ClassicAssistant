@@ -8,25 +8,23 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
-import android.view.KeyEvent
 import android.media.AudioTrack
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.CalendarContract
+import android.view.KeyEvent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.test.ComposeTimeoutException
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.ViewCompat
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isNotDisplayed
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -39,6 +37,8 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -47,6 +47,7 @@ import androidx.test.rule.GrantPermissionRule
 import androidx.work.WorkManager
 import com.tylermolamphy.classicassistant.assist.AssistActivity
 import com.tylermolamphy.classicassistant.assist.AssistGraph
+import com.tylermolamphy.classicassistant.assist.AssistSounds
 import com.tylermolamphy.classicassistant.assist.CaptureWorker
 import com.tylermolamphy.classicassistant.assist.ClockApp
 import com.tylermolamphy.classicassistant.assist.DeviceClock
@@ -64,14 +65,18 @@ import com.tylermolamphy.classicassistant.network.defaultHttpClient
 import java.io.IOException
 import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.temporal.ChronoUnit
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZonedDateTime
+import java.time.temporal.ChronoUnit
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -116,6 +121,8 @@ class VoiceAssistantTest {
     /** Held closed to keep the recording from being sent, or its transcript from arriving. */
     @Volatile private var sendGate = CountDownLatch(0)
     @Volatile private var replyGate = CountDownLatch(0)
+    /** Held closed to keep the text model from answering. */
+    @Volatile private var understandGate = CountDownLatch(0)
     /** Held closed to keep listening. */
     @Volatile private var recordGate = CountDownLatch(0)
     private val taskCount = java.util.concurrent.atomic.AtomicInteger()
@@ -138,6 +145,7 @@ class VoiceAssistantTest {
         if (request.url.encodedPath.endsWith("/chat/completions")) {
             val sent = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
             understood = JSONObject(sent).getJSONArray("messages").getJSONObject(1).getString("content")
+            understandGate.await(10, TimeUnit.SECONDS)
         }
         val body = when {
             request.url.encodedPath.endsWith("/audio/transcriptions") -> JSONObject().put("text", heard).toString()
@@ -214,6 +222,7 @@ class VoiceAssistantTest {
     private fun clearPending() {
         WorkManager.getInstance(context).cancelUniqueWork(CaptureWorker.WORK_NAME).result.get()
         AssistGraph.captureStore(context).run { list().forEach { remove(it.id) } }
+        context.noBackupFilesDir.resolve("log").deleteRecursively()
     }
 
     private fun asSyncAdapter(uri: Uri): Uri = uri.buildUpon()
@@ -691,22 +700,74 @@ class VoiceAssistantTest {
         }
     }
 
+    /** The sound for a failed recording can start just as the screen is closed. */
     @Test
-    fun panel_makesRoomBeforeTheReplyArrives() {
+    fun sound_startedAfterTheScreenClosed_doesNothing() = runBlocking {
+        val closed = launch(Dispatchers.Main, start = CoroutineStart.UNDISPATCHED) {
+            cancel()
+            AssistSounds(context).play(R.raw.assist_problem)
+        }
+        closed.join()
+        assertTrue(closed.isCancelled)
+    }
+
+    private fun words(): List<String> =
+        compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true)
+            .fetchSemanticsNodes().flatMap { it.config[SemanticsProperties.Text] }.map { it.text }
+
+    @Test
+    fun panel_staysSmallAndWordless_untilSomethingIsAdded() {
         items = listOf(dentist())
+        recordGate = CountDownLatch(1)
         replyGate = CountDownLatch(1)
+        understandGate = CountDownLatch(1)
         launch().use {
+            compose.waitUntil(10_000) { partIsShown("listeningDots") }
+            compose.waitForIdle()
+            val listening = panelHeight()
+            var navigationBar = 0f
+            it.onActivity { activity ->
+                navigationBar = (ViewCompat.getRootWindowInsets(activity.window.decorView)
+                    ?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0) /
+                    activity.resources.displayMetrics.density
+            }
+            assertTrue("$listening dp, $navigationBar of it navigation bar", listening - navigationBar < 100)
+            recordGate.countDown()
             compose.waitUntil(10_000) { partIsShown("replyStream") }
             compose.waitForIdle()
-            val waiting = panelHeight()
-            val heights = mutableListOf(waiting)
-            compose.mainClock.autoAdvance = false
+            assertEquals(listening, panelHeight(), 1f)
+
+            // What was heard is known now, but isn't shown
             replyGate.countDown()
-            var framesLeft = 60
-            eachFrame(
-                done = { compose.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty() && --framesLeft == 0 }
-            ) { heights += panelHeight() }
-            heights.forEach { assertEquals("$heights", waiting, it, 8f) }
+            compose.waitUntil(10_000) { understood.isNotEmpty() }
+            compose.waitForIdle()
+            assertEquals(listening, panelHeight(), 1f)
+            assertTrue(words().toString(), words().isEmpty())
+
+            understandGate.countDown()
+            waitForText("Event added to Voice Test")
+            compose.waitForIdle()
+            assertTrue(panelHeight() > listening)
+        }
+    }
+
+    @Test
+    fun logs_showWhatWasHeardAddedAndRemoved() {
+        heard = "dentist tomorrow at three"
+        items = listOf(dentist())
+        launch().use {
+            waitForText("Undo")
+            compose.onNodeWithText("Undo").performClick()
+            waitForText("Removed")
+        }
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitForText("Logs >")
+            compose.onNodeWithText("Logs >").performClick()
+            waitForText("“dentist tomorrow at three”")
+            compose.onNodeWithText("Added to Voice Test: Dentist", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Removed: Dentist", substring = true).assertIsDisplayed()
+            compose.onNodeWithContentDescription("Back").performClick()
+            waitForText("Select default calendar")
         }
     }
 
@@ -743,16 +804,14 @@ class VoiceAssistantTest {
     }
 
     @Test
-    fun listening_showsOnlyTheOrb() {
+    fun listening_showsOnlyTheDots() {
         recordGate = CountDownLatch(1)
         launch().use {
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithContentDescription("Listening", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
-            val words = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true)
-                .fetchSemanticsNodes().flatMap { it.config[SemanticsProperties.Text] }.map { it.text }
-            assertTrue(words.toString(), words.isEmpty())
-            panelPart("listeningOrb").assertIsDisplayed()
+            assertTrue(words().toString(), words().isEmpty())
+            panelPart("listeningDots").assertIsDisplayed()
         }
     }
 

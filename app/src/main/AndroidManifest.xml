@@ -31,6 +31,10 @@
             </intent-filter>
         </activity>
         <activity
+            android:name=".LogsActivity"
+            android:exported="false"
+            android:theme="@style/Theme.ClassicAssistant" />
+        <activity
             android:name=".assist.ShareActivity"
             android:excludeFromRecents="true"
             android:exported="true"

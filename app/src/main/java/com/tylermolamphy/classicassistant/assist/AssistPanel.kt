@@ -4,13 +4,12 @@ import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -52,7 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,11 +60,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -88,8 +82,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlin.math.PI
-import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 
@@ -105,8 +97,14 @@ private const val RESIZE_MS = 500
 private val ALARM_TOAST_CLEARANCE = 96.dp
 private const val LISTENING_DESCRIPTION = "Listening. Tap or press volume up when you're done. Volume down cancels."
 
-/** A result with one item: heading, title, time and buttons. */
-private val RESULT_HEIGHT = 160.dp
+/** While listening, sending and waiting, the panel is only as tall as this and some padding. */
+private val COMPACT_HEIGHT = 64.dp
+private val AssistState.isCompact
+    get() = this == AssistState.Starting || this == AssistState.Listening || this is AssistState.Thinking
+
+/** How long the dots take to gather at the left, and then at least to flow to the right. */
+private const val GATHER_MS = 400
+private const val FLOW_MS = 800
 
 /**
  * The assistant's bottom panel, which slides in, and out again once [visible] is false, followed
@@ -189,8 +187,8 @@ fun AssistPanel(
             ) {
                 AnimatedContent(
                     targetState = state,
-                    // Getting ready and listening are one screen, so that it isn't faded out and in again
-                    contentKey = { if (it == AssistState.Starting) AssistState.Listening::class else it::class },
+                    // Listening and sending are one screen, so that the dots can move from one to the other
+                    contentKey = { if (it.isCompact) AssistState.Listening::class else it::class },
                     transitionSpec = {
                         // Takes the new size at once, as the modifier below is what animates it
                         fadeIn(tween(250, delayMillis = 100)) togetherWith fadeOut(tween(100)) using
@@ -200,21 +198,20 @@ fun AssistPanel(
                     label = "assist",
                     modifier = Modifier
                         .navigationBarsPadding()
-                        .padding(24.dp)
                         // Every change of size, whatever it's from, slides the panel up or down
                         .animateContentSize(tween(RESIZE_MS))
                 ) { current ->
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = if (current.isCompact) 12.dp else 24.dp)
                             .semantics { liveRegion = LiveRegionMode.Polite },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         when (current) {
-                            AssistState.Starting -> ListeningContent(level, isListening = false)
-                            AssistState.Listening -> ListeningContent(level, isListening = true)
-                            is AssistState.Thinking -> ThinkingContent(current)
+                            AssistState.Starting, AssistState.Listening, is AssistState.Thinking ->
+                                CompactContent(level, current)
                             is AssistState.Saved -> SavedContent(
                                 current, showDone, onUndo, onUndoAll, onEdit, onAddToCalendar, onRetry, onOpenSettings, onClose, editLabel
                             )
@@ -470,95 +467,45 @@ private fun Detail(text: String) = Text(
     textAlign = TextAlign.Center
 )
 
-/** The text appears once the microphone is on. Until then its space is kept free. */
-@Composable
-private fun ListeningContent(level: StateFlow<Float>, isListening: Boolean) {
-    // Only the orb shows. Screen readers are told what to do once the microphone is on.
-    ListeningOrb(
-        level,
-        Modifier.clearAndSetSemantics {
-            testTag = "listeningOrb"
-            if (isListening) contentDescription = LISTENING_DESCRIPTION
-        }
-    )
-}
-
-/** Breathes gently and grows with the user's voice. */
-@Composable
-private fun ListeningOrb(level: StateFlow<Float>, modifier: Modifier = Modifier) {
-    val loudness by level.collectAsState()
-    val voice by animateFloatAsState(loudness, tween(90), label = "voice")
-    val breath by rememberInfiniteTransition(label = "breath").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1_100), RepeatMode.Reverse),
-        label = "breath"
-    )
-    val colors = listOf(
-        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.22f),
-        MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f),
-        MaterialTheme.colorScheme.primary
-    )
-    Canvas(modifier.size(144.dp)) {
-        val full = size.minDimension / 2
-        drawCircle(colors[0], full * (0.50f + 0.06f * breath + 0.44f * voice))
-        drawCircle(colors[1], full * (0.42f + 0.04f * breath + 0.28f * voice))
-        drawCircle(colors[2], full * (0.32f + 0.02f * breath + 0.10f * voice))
-    }
-}
-
 /**
- * A wave while the recording is being sent, then a stream of digits while waiting for replies. With
- * the digits it grows to about the size of a result, so that there's already room for the reply.
+ * Dots while listening, which flow along a wave while the recording is being sent, then a stream of
+ * digits while waiting for replies. There are no dots if nothing was recorded, as for shared text.
  */
 @Composable
-private fun ThinkingContent(state: AssistState.Thinking) {
+internal fun CompactContent(level: StateFlow<Float>, state: AssistState) {
+    val thinking = state as? AssistState.Thinking
+    val isListening = state == AssistState.Listening
+    val hasDots = remember { thinking == null }
+    val gathered = remember { Animatable(if (hasDots) 0f else 1f) }
+    LaunchedEffect(thinking != null) { if (thinking != null) gathered.animateTo(1f, tween(GATHER_MS)) }
+    val canFlow by remember { derivedStateOf { gathered.value >= 1f } }
     // Animated so that the wave can be seen even if sending takes no time
-    val sent by animateFloatAsState(state.sent, tween(400), label = "sent")
-    val waiting = sent >= 1f
-    Column(
-        modifier = Modifier.heightIn(min = if (waiting) RESULT_HEIGHT else 0.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Crossfade(waiting, label = "stage") { if (it) ReplyStream() else SendingWave { sent } }
-        AnimatedVisibility(
-            visible = state.transcript != null,
-            enter = fadeIn(tween(300)),
-            exit = ExitTransition.None
-        ) { Title("“${state.transcript.orEmpty()}”") }
-    }
-}
-
-private val StageModifier = Modifier.widthIn(max = 280.dp).fillMaxWidth().height(96.dp)
-
-/** A wave travelling left to right, which is filled in up to the share that was [sent]. */
-@Composable
-private fun SendingWave(sent: () -> Float) {
-    val phase by rememberInfiniteTransition(label = "wave").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
-        label = "phase"
+    val sent by animateFloatAsState(
+        if (canFlow) thinking?.sent ?: 0f else 0f, tween(if (hasDots) FLOW_MS else 400), label = "sent"
     )
-    val primary = MaterialTheme.colorScheme.primary
-    val path = remember { Path() }
-    Canvas(StageModifier.clearAndSetSemantics { testTag = "sendingWave"; contentDescription = "Sending" }) {
-        val stroke = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val length = size.width - stroke.width
-        path.rewind()
-        for (step in 0..WAVE_STEPS) {
-            val along = step / WAVE_STEPS.toFloat()
-            // Flat at both ends
-            val height = size.height * 0.3f * sin(PI.toFloat() * along)
-            val x = stroke.width / 2 + length * along
-            val y = center.y + height * sin(2 * PI.toFloat() * (WAVES * along - phase))
-            if (step == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    Crossfade(sent >= 1f, label = "stage") { waiting ->
+        if (waiting) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { ReplyStream() }
+        } else {
+            VoiceStage(
+                level,
+                isListening = isListening,
+                isSending = thinking != null,
+                hasDots = hasDots,
+                gathered = { gathered.value },
+                sent = { sent },
+                // Only drawings show. Screen readers are told what to do once the microphone is on.
+                modifier = Modifier.fillMaxWidth().height(COMPACT_HEIGHT).clearAndSetSemantics {
+                    testTag = if (thinking != null) "sendingWave" else "listeningDots"
+                    if (thinking != null) contentDescription = "Sending"
+                    if (isListening) contentDescription = LISTENING_DESCRIPTION
+                }
+            )
         }
-        drawPath(path, primary.copy(alpha = 0.25f), style = stroke)
-        clipRect(right = size.width * sent()) { drawPath(path, primary, style = stroke) }
     }
 }
+
+private val StageModifier = Modifier.widthIn(max = STAGE_WIDTH).fillMaxWidth().height(COMPACT_HEIGHT)
 
 /** Ones and zeros flowing right to left. */
 @Composable
@@ -570,7 +517,7 @@ private fun ReplyStream() {
         label = "phase"
     )
     val measurer = rememberTextMeasurer()
-    val style = MaterialTheme.typography.titleLarge.copy(
+    val style = MaterialTheme.typography.titleSmall.copy(
         fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold
     )
     val digits = remember(measurer, style) { listOf("0", "1").map { measurer.measure(it, style) } }
@@ -596,6 +543,4 @@ private fun ReplyStream() {
     }
 }
 
-private const val WAVES = 4
-private const val WAVE_STEPS = 120
 private val STREAM_ROWS = listOf("0110100110010111", "1011001011010010", "0100111010110001")

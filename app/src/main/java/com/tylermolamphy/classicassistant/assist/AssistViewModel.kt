@@ -19,7 +19,7 @@ sealed interface AssistState {
     data object Starting : AssistState
     data object Listening : AssistState
     /** Sending the recording, of which the share [sent] has gone out, then waiting for replies. */
-    data class Thinking(val sent: Float = 0f, val transcript: String? = null) : AssistState
+    data class Thinking(val sent: Float = 0f) : AssistState
     /** What was added from the recording [captureId], and what wasn't. */
     data class Saved(
         val captureId: String,
@@ -109,8 +109,7 @@ class AssistViewModel(application: Application) :
 
         mutableState.value = AssistState.Thinking()
         val capture = keep { store.add(wav, spokenAt) }
-        val outcome = process(capture) { mutableState.value = AssistState.Thinking(sent = 1f, transcript = it) }
-        when (outcome) {
+        when (val outcome = process(capture)) {
             is Outcome.Saved -> {
                 mutableState.value = outcome.toState(capture.id)
                 sounds.play(if (outcome.unsaved == null && outcome.rejected.isEmpty()) R.raw.assist_success else R.raw.assist_problem)
@@ -120,7 +119,7 @@ class AssistViewModel(application: Application) :
             is Outcome.Blocked ->
                 fail(AssistState.Message("Kept, but not added yet", outcome.reason, needsSettings = true))
             is Outcome.NotUnderstood ->
-                fail(AssistState.Message("Not sure what to add", "“${outcome.transcript}”", canRetry = true))
+                fail(AssistState.Message("Not sure what to add", canRetry = true))
             Outcome.Nothing -> fail(AssistState.Message("Didn't catch that", canRetry = true))
         }
     }
