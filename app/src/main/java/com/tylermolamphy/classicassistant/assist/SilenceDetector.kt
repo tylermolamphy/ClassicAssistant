@@ -6,7 +6,9 @@ import kotlin.math.sqrt
 
 /**
  * Decides when the user has finished speaking, from the loudness of successive audio frames.
- * Adapts to background noise, so it works in a quiet room and in a car.
+ * Adapts to background noise, so it works in a quiet room and in a car. Either of two things ends
+ * it: silence compared to the background, or compared to the user's voice. The latter is for when
+ * others keep talking nearby.
  */
 class SilenceDetector(
     private val frameMs: Int,
@@ -16,7 +18,7 @@ class SilenceDetector(
 ) {
     enum class State { LISTENING, FINISHED, NO_SPEECH }
 
-    /** Loudness of the voice in the last frame, from 0 to 1. Only for showing: see [VoiceLevel]. */
+    /** Loudness of the voice in the last frame, from 0 to 1, for showing. See [VoiceLevel]. */
     var level: Float = 0f
         private set
     var heardSpeech: Boolean = false
@@ -28,8 +30,9 @@ class SilenceDetector(
     private var voicedMs = 0
     private var silentMs = 0
 
-    fun process(samples: ShortArray, count: Int = samples.size): State {
-        val db = loudnessDb(samples, count)
+    fun process(samples: ShortArray, count: Int = samples.size): State = process(loudnessDb(samples, count))
+
+    internal fun process(db: Double): State {
         val previousFloor = noiseFloorDb ?: db.coerceIn(MIN_FLOOR_DB, MAX_INITIAL_FLOOR_DB)
         // Drop quickly to the quiet between words; rise slowly so speech isn't taken for noise
         val floor = if (db < previousFloor) {
@@ -50,9 +53,11 @@ class SilenceDetector(
             silentMs += frameMs
             if (silentMs >= MIN_SPEECH_MS) voicedMs = 0
         }
+        if (voice.isSpeaking) heardSpeech = true
 
+        val isDone = silentMs >= endSilenceMs || voice.silentMs >= endSilenceMs + VOICE_EXTRA_MS
         return when {
-            heardSpeech && (silentMs >= endSilenceMs || elapsedMs >= maxDurationMs) -> State.FINISHED
+            heardSpeech && (isDone || elapsedMs >= maxDurationMs) -> State.FINISHED
             !heardSpeech && elapsedMs >= noSpeechTimeoutMs -> State.NO_SPEECH
             else -> State.LISTENING
         }
@@ -71,5 +76,7 @@ class SilenceDetector(
         const val FLOOR_RISE_DB_PER_SECOND = 3.0
         const val SPEECH_MARGIN_DB = 10.0
         const val MIN_SPEECH_MS = 120
+        /** Going by the user's voice takes longer, as it's easier to mistake a pause for the end. */
+        const val VOICE_EXTRA_MS = 500
     }
 }
