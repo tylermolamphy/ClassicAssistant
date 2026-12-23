@@ -8,12 +8,15 @@ import com.tylermolamphy.classicassistant.R
 import com.tylermolamphy.classicassistant.data.PreferencesRepository
 import java.io.IOException
 import java.time.ZonedDateTime
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 sealed interface AssistState {
     data object Starting : AssistState
@@ -54,14 +57,34 @@ class AssistViewModel(application: Application) :
 
     private var job: Job? = null
     @Volatile private var stopRequested = false
+    private var cancelledByUser = false
+    private var retryRequested = false
 
     /** Starts listening, unless it already is or a recording is still being handled. */
     fun start() {
         if (job?.isActive == true) return
+        cancelledByUser = false
+        prepare()
+        job = viewModelScope.launch {
+            // Music stays paused in between
+            music.pausedDuring { do listenUnlessCancelled() while (retryRequested) }
+        }
+    }
+
+    /** Listens again. If the sound that comes with a result is still playing, that ends first. */
+    fun retry() {
+        if (job?.isActive != true) return start()
+        val state = mutableState.value
+        if (state !is AssistState.Message && state !is AssistState.Saved) return
+        prepare()
+        retryRequested = true
+    }
+
+    private fun prepare() {
         stopRequested = false
+        retryRequested = false
         _level.value = 0f
         mutableState.value = AssistState.Starting
-        job = viewModelScope.launch { music.pausedDuring { listenAndSave() } }
     }
 
     /** The user tapped to say they're done. */
@@ -79,9 +102,30 @@ class AssistViewModel(application: Application) :
     /** Throws away what is being said. Returns false and does nothing if it isn't listening. */
     fun cancelListening(): Boolean {
         if (mutableState.value != AssistState.Listening) return false
+        cancel()
+        return true
+    }
+
+    /** The user is leaving. Like [cancelListening] if it's listening or about to, or else does nothing. */
+    fun leave() {
+        if (mutableState.value == AssistState.Starting || mutableState.value == AssistState.Listening) cancel()
+    }
+
+    private fun cancel() {
+        cancelledByUser = true
         // Nothing is stored until listening ends
         job?.cancel()
-        return true
+    }
+
+    private suspend fun listenUnlessCancelled() {
+        retryRequested = false
+        try {
+            listenAndSave()
+        } catch (e: CancellationException) {
+            // The screen may close before the sound ends
+            if (cancelledByUser) withContext(NonCancellable) { sounds.play(R.raw.assist_problem) }
+            throw e
+        }
     }
 
     private suspend fun listenAndSave() {

@@ -8,8 +8,11 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.media.AudioTrack
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.CalendarContract
 import android.view.KeyEvent
@@ -41,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -49,6 +53,8 @@ import androidx.work.WorkManager
 import com.tylermolamphy.classicassistant.assist.AssistActivity
 import com.tylermolamphy.classicassistant.assist.AssistGraph
 import com.tylermolamphy.classicassistant.assist.AssistSounds
+import com.tylermolamphy.classicassistant.assist.AssistState
+import com.tylermolamphy.classicassistant.assist.AssistViewModel
 import com.tylermolamphy.classicassistant.assist.CaptureWorker
 import com.tylermolamphy.classicassistant.assist.ClockApp
 import com.tylermolamphy.classicassistant.assist.DeviceClock
@@ -70,6 +76,7 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineStart
@@ -689,10 +696,8 @@ class VoiceAssistantTest {
             var framesLeft = 60
             eachFrame(done = { timesShown.last() > 0 && --framesLeft == 0 }) {
                 timesShown += compose.onAllNodesWithContentDescription("Listening", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size
-                // The button does nothing until the sound that comes with the message has ended
-                if (timesShown.last() == 0) {
-                    compose.onNodeWithText("Try again").performSemanticsAction(SemanticsActions.OnClick)
-                }
+                // Once is enough, even if the sound that comes with the message is still playing
+                if (timesShown.size == 1) compose.onNodeWithText("Try again").performSemanticsAction(SemanticsActions.OnClick)
             }
             recordGate.countDown()
             // Getting ready looked the same as listening, so one was faded out while the other faded in
@@ -762,8 +767,8 @@ class VoiceAssistantTest {
             waitForText("Removed")
         }
         ActivityScenario.launch(MainActivity::class.java).use {
-            waitForText("Recents >")
-            compose.onNodeWithText("Recents >").performClick()
+            waitForText("Recent Actions >")
+            compose.onNodeWithText("Recent Actions >").performClick()
             waitForText("“dentist tomorrow at three”")
             compose.onNodeWithText("Added to Voice Test: Dentist", substring = true).assertIsDisplayed()
             compose.onNodeWithText("Removed: Dentist", substring = true).assertIsDisplayed()
@@ -854,6 +859,120 @@ class VoiceAssistantTest {
         assertTrue(requests.toString(), requests.isEmpty())
         assertTrue(eventTitles().isEmpty())
         assertTrue(AssistGraph.captureStore(context).list().isEmpty())
+    }
+
+    /** How many sounds the app has started when [block] is done, not counting those before it. */
+    private fun soundsDuring(block: () -> Unit): Int {
+        val playing = Collections.synchronizedList(mutableListOf<Int>())
+        val callback = object : AudioManager.AudioPlaybackCallback() {
+            override fun onPlaybackConfigChanged(configs: List<AudioPlaybackConfiguration>) {
+                playing += configs.count { it.audioAttributes.usage == AudioAttributes.USAGE_ASSISTANCE_SONIFICATION }
+            }
+        }
+        audio.registerAudioPlaybackCallback(callback, Handler(Looper.getMainLooper()))
+        try {
+            block()
+            Thread.sleep(1_500)
+        } finally {
+            audio.unregisterAudioPlaybackCallback(callback)
+        }
+        return (listOf(0) + playing.toList()).zipWithNext().count { (before, after) -> after > before }
+    }
+
+    /** Leaves with [leave] while listening. Returns how many sounds that made. */
+    private fun soundsWhenLeaving(leave: (ActivityScenario<AssistActivity>) -> Unit): Int {
+        recordGate = CountDownLatch(1)
+        launch().use { scenario ->
+            compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Listening", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            waitForFocus(scenario)
+            // Until the sound that it starts with is gone
+            compose.waitUntil(5_000) {
+                audio.activePlaybackConfigurations.none { it.audioAttributes.usage == AudioAttributes.USAGE_ASSISTANCE_SONIFICATION }
+            }
+            return soundsDuring {
+                leave(scenario)
+                compose.waitUntil(10_000) { scenario.state == Lifecycle.State.DESTROYED }
+            }
+        }
+    }
+
+    @Test
+    fun volumeDown_makesASound() {
+        val before = volumes()
+        try {
+            assertEquals(1, soundsWhenLeaving { press(KeyEvent.KEYCODE_VOLUME_DOWN) })
+        } finally {
+            restore(before)
+        }
+    }
+
+    @Test
+    fun back_cancelsListening_withASound() {
+        items = listOf(dentist())
+        assertEquals(1, soundsWhenLeaving {
+            press(KeyEvent.KEYCODE_BACK)
+            // Too late: what was said doesn't count anymore
+            recordGate.countDown()
+        })
+        assertTrue(requests.toString(), requests.isEmpty())
+        assertTrue(eventTitles().isEmpty())
+        assertTrue(AssistGraph.captureStore(context).list().isEmpty())
+    }
+
+    /** Presses [keyCode] once it says that it's not sure what to add, and checks that the volume stays the same. */
+    private fun pressWhenNotUnderstood(keyCode: Int, afterwards: (ActivityScenario<AssistActivity>) -> Unit) {
+        items = emptyList()
+        val before = volumes()
+        try {
+            launch().use { scenario ->
+                waitForText("Not sure what to add")
+                waitForFocus(scenario)
+                items = listOf(dentist())
+                press(keyCode)
+                afterwards(scenario)
+                Thread.sleep(700)
+                assertFalse("The volume slider appeared", volumeSliderShown())
+                assertEquals(before, volumes())
+            }
+        } finally {
+            restore(before)
+        }
+    }
+
+    @Test
+    fun volumeUp_triesAgain_whenNotUnderstood() =
+        pressWhenNotUnderstood(KeyEvent.KEYCODE_VOLUME_UP) {
+            waitForText("Event added to Voice Test")
+            assertEquals(listOf("Dentist"), eventTitles())
+        }
+
+    @Test
+    fun volumeDown_closes_whenNotUnderstood() {
+        pressWhenNotUnderstood(KeyEvent.KEYCODE_VOLUME_DOWN) { scenario ->
+            compose.waitUntil(10_000) { scenario.state == Lifecycle.State.DESTROYED }
+        }
+        assertTrue(eventTitles().isEmpty())
+    }
+
+    /** A press isn't lost if the sound that comes with the message is still playing. */
+    @Test
+    fun tryAgain_worksAtOnce() {
+        items = emptyList()
+        launch().use { scenario ->
+            var pressed = false
+            compose.waitUntil(10_000) {
+                scenario.onActivity { activity ->
+                    val viewModel = ViewModelProvider(activity)[AssistViewModel::class.java]
+                    if (viewModel.state.value is AssistState.Message) {
+                        items = listOf(dentist())
+                        viewModel.retry()
+                        pressed = true
+                    }
+                }
+                pressed
+            }
+            waitForText("Event added to Voice Test")
+        }
     }
 
     /** Also shows that the tests above would notice a press that got through. */

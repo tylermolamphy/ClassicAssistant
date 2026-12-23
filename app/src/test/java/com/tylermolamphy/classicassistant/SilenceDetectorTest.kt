@@ -64,6 +64,40 @@ class SilenceDetectorTest {
         assertEquals(State.LISTENING, run(SilenceDetector(frameMs), frames).first)
     }
 
+    /** Others talk from [othersDb] down to 15 dB less, which alone never is quiet for long enough. */
+    private fun others(ms: Int, othersDb: Double) = List(ms / frameMs) { if (it % 30 < 20) othersDb else othersDb - 15 }
+
+    private fun runDb(frames: List<Double>): Pair<State, Int> {
+        val detector = SilenceDetector(frameMs)
+        frames.forEachIndexed { i, db ->
+            val state = detector.process(db)
+            if (state != State.LISTENING) return state to (i + 1) * frameMs
+        }
+        return State.LISTENING to frames.size * frameMs
+    }
+
+    /** The user at -20 dB over [room], with syllables like in [speech]. */
+    private fun over(room: List<Double>) = room.mapIndexed { i, db -> if (i % 8 < 6) -20.0 else db }
+
+    @Test
+    fun `finishes while others keep talking nearby`() {
+        val (state, ms) = runDb(others(1_200, -42.0) + over(others(3_000, -42.0)) + others(15_000, -42.0))
+        assertEquals(State.FINISHED, state)
+        assertTrue("took $ms", ms in 5_700..6_700)
+    }
+
+    @Test
+    fun `a pause while others keep talking does not end it`() {
+        val frames = others(1_200, -42.0) + over(others(2_000, -42.0)) + others(1_500, -42.0) + over(others(1_500, -42.0))
+        assertEquals(State.LISTENING, runDb(frames).first)
+    }
+
+    @Test
+    fun `a clang louder than the user does not end it`() {
+        val frames = (List(40) { -60.0 } + over(List(150) { -60.0 })).mapIndexed { i, db -> if (i in 60..61) -3.0 else db }
+        assertEquals(State.LISTENING, runDb(frames).first)
+    }
+
     @Test
     fun `silence and steady noise time out as no speech`() {
         for (noise in listOf(0, 20, 300)) {

@@ -7,6 +7,8 @@ import com.tylermolamphy.classicassistant.assist.WordDots
 import com.tylermolamphy.classicassistant.assist.danceX
 import com.tylermolamphy.classicassistant.assist.flowAlong
 import com.tylermolamphy.classicassistant.assist.isInRow
+import com.tylermolamphy.classicassistant.assist.waitingHop
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.random.Random
 import kotlinx.coroutines.runBlocking
@@ -65,7 +67,7 @@ class ListeningDotsTest {
     }
 
     @Test
-    fun `dots sprout from the nearest dot that stays`() {
+    fun `dots sprout from the nearest dot that stays and is far enough for a long stick`() {
         fun distance(dot: WordDot, x: Float, y: Float) = hypot(4 * (dot.x - x), dot.y - y)
         val words = WordDots(Random(1))
         val levels = quiet + word
@@ -76,34 +78,71 @@ class ListeningDotsTest {
             new.forEach { dot ->
                 val parent = dot.parent
                 if (parent == null) {
-                    // The middle one of the row, which the fifth word takes
-                    assertTrue(words.count < 5)
+                    // The middle one of the row, which the third word takes
+                    assertTrue(words.count < 3)
                 } else {
                     assertTrue(!parent.isLeaving && parent.id < dot.id)
                     val others = words.dots.filter { it.id < dot.id && !it.isLeaving }.takeLast(WordDots.MAX_DOTS - 2)
-                    assertTrue(others.all { distance(it, dot.x, dot.y) >= distance(parent, dot.x, dot.y) })
+                    val far = others.filter { abs(it.x - dot.x) >= WordDots.MIN_STICK }
+                    if (far.isEmpty()) {
+                        assertTrue(others.all { distance(it, dot.x, dot.y) <= distance(parent, dot.x, dot.y) })
+                    } else {
+                        assertTrue(parent in far)
+                        assertTrue(far.all { distance(it, dot.x, dot.y) >= distance(parent, dot.x, dot.y) })
+                    }
                 }
             }
             known = words.dots.toList()
         }
         assertEquals(30, words.count)
-        assertNull(words.dots.first().parent)
     }
 
     @Test
     fun `dots stay inside while they bounce`() = runBlocking {
         val parent = WordDot(0, 0.3f, 0.6f, parent = null, Random(1))
-        assertEquals(Offset(0.5f, 0.5f), parent.place)
+        assertEquals(Offset(0.5f, 0.5f), parent.place())
         parent.sprouted.snapTo(1f)
         val dot = WordDot(1, 0.9f, 0.05f, parent, Random(1))
-        assertEquals(parent.place, dot.place)
+        assertEquals(parent.place(), dot.place())
         for (step in 0..30) {
             dot.sprouted.snapTo(step / 10f)
-            assertTrue(dot.place.x in 0f..1f && dot.place.y in 0f..1f)
+            for (stretch in listOf(-1f, 0f, 1f)) {
+                val place = dot.place(stretch)
+                assertTrue(place.x in 0f..1f && place.y in 0f..1f)
+            }
         }
         dot.sprouted.snapTo(1f)
-        assertEquals(0.9f, dot.place.x, 0.001f)
-        assertEquals(0.05f, dot.place.y, 0.001f)
+        assertEquals(0.9f, dot.place().x, 0.001f)
+        assertEquals(0.05f, dot.place().y, 0.001f)
+    }
+
+    @Test
+    fun `the voice stretches sticks away from where they start`() = runBlocking {
+        val parent = WordDot(0, 0.2f, 0.5f, parent = null, Random(1))
+        parent.sprouted.snapTo(1f)
+        val dot = WordDot(1, 0.6f, 0.5f, parent, Random(1))
+        dot.sprouted.snapTo(1f)
+        assertEquals(0.7f, dot.place(0.25f).x, 0.001f)
+        assertEquals(0.5f, dot.place(-0.25f).x, 0.001f)
+    }
+
+    @Test
+    fun `a loose stick moves on to another dot`() {
+        val words = WordDots(Random(1))
+        fun dot(id: Int, x: Float, parent: WordDot?) = WordDot(id, x, 0.5f, parent, Random(1)).also { words.dots += it }
+        val old = dot(0, 0.5f, null)
+        val dot = dot(1, 0.1f, old)
+        val child = dot(2, 0.4f, dot)
+        val near = dot(3, 0.2f, old)
+        val far = dot(4, 0.6f, old)
+        dot(5, 0.9f, old)
+        assertTrue(!words.isLoose(old) && !words.isLoose(dot))
+        old.isLeaving = true
+        assertTrue(words.isLoose(dot) && !words.isLoose(child))
+        // Not the one linked to it already, nor one so near that the stick would be short
+        assertEquals(far, words.newParentFor(dot))
+        words.dots.removeAll(listOf(old, far, words.dots.last()))
+        assertEquals(near, words.newParentFor(dot))
     }
 
     @Test
@@ -114,8 +153,19 @@ class ListeningDotsTest {
     }
 
     @Test
-    fun `each of the first five words takes one dot from the row`() {
-        assertEquals(listOf(5, 4, 3, 2, 1, 0, 0), (0..6).map { words -> (0 until 5).count { isInRow(it, words) } })
+    fun `each of the first three words takes one dot from the row`() {
+        assertEquals(listOf(3, 2, 1, 0, 0), (0..4).map { words -> (0 until 3).count { isInRow(it, words) } })
+    }
+
+    @Test
+    fun `waiting dots hop from left to right, then rest`() {
+        val cycle = List(100) { it / 100f }
+        val tops = (0 until 3).map { index -> cycle.maxBy { waitingHop(index, it) } }
+        assertEquals(tops.sorted().distinct(), tops)
+        assertTrue(cycle.all { at -> (0 until 3).all { waitingHop(it, at) in 0f..1f } })
+        assertTrue(cycle.count { at -> (0 until 3).all { waitingHop(it, at) == 0f } } >= 25)
+        // Repeats without a jump
+        (0 until 3).forEach { assertEquals(waitingHop(it, 0f), waitingHop(it, 0.9999f), 0.01f) }
     }
 
     @Test
