@@ -12,16 +12,29 @@ data class WordCorrection(val word: String = "", val replacement: String = "") {
 /**
  * Replaces each whole word or phrase, however it's capitalised. It's done in one pass, so the result
  * of one correction is never changed by another. Where several fit, the longest is used.
+ * [onChanged] gets each replacement that made a difference.
  */
-fun List<WordCorrection>.applyTo(text: String): String {
+fun List<WordCorrection>.applyTo(text: String, onChanged: (String) -> Unit = {}): String {
     val usable = filter { it.isComplete }.sortedByDescending { it.word.trim().length }
     if (usable.isEmpty()) return text
     // One group for each correction tells which of them matched
-    val pattern = usable.joinToString("|", "(?<!$IN_WORD)(?:", ")(?!$IN_WORD)") { "(${it.word.toPattern()})" }
-    return Regex(pattern, RegexOption.IGNORE_CASE).replace(text) { match ->
-        usable[(1..usable.size).first { match.groups[it] != null } - 1].replacement.trim()
+    return usable.map { it.word }.toRegex().replace(text) { match ->
+        val replacement = usable[(1..usable.size).first { match.groups[it] != null } - 1].replacement.trim()
+        if (replacement != match.value) onChanged(replacement)
+        replacement
     }
 }
+
+/** Where any of the [words] or phrases are in this text, matched as [applyTo] does. */
+internal fun String.placesOf(words: Collection<String>): List<IntRange> {
+    val usable = words.filter { it.isNotBlank() }.sortedByDescending { it.length }
+    return if (usable.isEmpty()) emptyList() else usable.toRegex().findAll(this).map { it.range }.toList()
+}
+
+/** Matches any of these as a whole word, with a group for each. */
+private fun List<String>.toRegex() = Regex(
+    joinToString("|", "(?<!$IN_WORD)(?:", ")(?!$IN_WORD)") { "(${it.toPattern()})" }, RegexOption.IGNORE_CASE
+)
 
 private const val IN_WORD = """[\p{L}\p{M}\p{N}]"""
 private val WORD_BREAK = Regex("""[\s-]+""")

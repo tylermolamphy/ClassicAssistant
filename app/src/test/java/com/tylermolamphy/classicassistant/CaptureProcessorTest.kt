@@ -194,6 +194,22 @@ class CaptureProcessorTest {
     }
 
     @Test
+    fun `items know which corrections were made, even after a retry`() {
+        config = config.copy(corrections = listOf(WordCorrection("mosh pit", "Mazda"), WordCorrection("cat", "dog")))
+        val capture = capture()
+        replyTranscript("service the mosh pit"); reply("", 503)
+        assertEquals(Outcome.Later, process(capture))
+
+        // Changing them in the meantime makes no difference
+        config = config.copy(corrections = emptyList())
+        replyItems(event)
+        assertEquals(setOf("Mazda"), process(capture).saved.single().item.corrected)
+
+        replyTranscript("dentist"); replyItems(event)
+        assertEquals(emptySet<String>(), process(capture()).saved.single().item.corrected)
+    }
+
+    @Test
     fun `retry continues after the last finished step`() {
         val capture = capture()
         replyTranscript("dentist"); reply("", 503)

@@ -36,6 +36,8 @@ data class Capture(
     /** When and in which zone it was spoken, so "tomorrow" stays right on a late retry. */
     val spokenAt: String,
     val transcript: String? = null,
+    /** What a [WordCorrection] put into [transcript]. */
+    val corrected: Set<String> = emptySet(),
     /** Whether [transcript] is text shared from another app rather than speech. There is no audio then. */
     val isShared: Boolean = false,
     /** What was asked for, or null if that isn't known yet. */

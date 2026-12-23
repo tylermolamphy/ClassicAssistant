@@ -185,13 +185,14 @@ class CaptureProcessor(
             openRouter(config.openRouterKey ?: throw blocked("Add your OpenRouter key in Settings."))
         }
 
-        val transcript = capture.transcript
-            ?: config.corrections.applyTo(
-                client.transcribe(store.readAudio(capture.id), config.speechModel, onSent)
-            ).also {
-                capture = capture.copy(transcript = it)
-                if (!store.update(capture)) return Outcome.Nothing
-            }
+        val transcript = capture.transcript ?: run {
+            val heard = client.transcribe(store.readAudio(capture.id), config.speechModel, onSent)
+            val corrected = mutableSetOf<String>()
+            val text = config.corrections.applyTo(heard) { corrected += it }
+            capture = capture.copy(transcript = text, corrected = corrected)
+            if (!store.update(capture)) return Outcome.Nothing
+            text
+        }
         if (transcript.isBlank()) {
             store.remove(capture.id)
             return Outcome.Nothing
@@ -204,7 +205,7 @@ class CaptureProcessor(
             } else {
                 IntentExtractor.extract(client, config.textModel, transcript, capture.spokenAtTime)
             }
-            capture = capture.copy(entries = items.map { Entry(it) })
+            capture = capture.copy(entries = items.map { Entry(it.copy(corrected = capture.corrected)) })
             if (!store.update(capture)) return Outcome.Nothing
         }
         if (capture.entries.isNullOrEmpty()) {
