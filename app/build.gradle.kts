@@ -21,8 +21,8 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = versionCodeProp
-        // Prereleases are named after their tag
-        versionName = System.getenv("VERSION_NAME") ?: "1.9"
+        // Always three numbers, as Obtainium can't compare 1.10 to 1.9.2. Prereleases use those of their tag
+        versionName = System.getenv("VERSION_NAME") ?: "1.9.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

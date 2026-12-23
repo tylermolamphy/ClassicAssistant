@@ -732,21 +732,21 @@ class CaptureProcessorTest {
     }
 
     @Test
-    fun `log entries are deleted 48 hours after they last changed`() {
+    fun `log entries are deleted an hour after they last changed`() {
         processItems(event)
         val first = logged
-        logTime = logTime.plusSeconds(47 * 3600)
+        logTime = logTime.plusSeconds(59 * 60)
         replyTranscript("milk"); replyItems(task); replyCreated("t1", "Buy milk")
         process(capture())
         assertEquals(2, log.list().size)
 
-        logTime = logTime.plusSeconds(3600)
+        logTime = logTime.plusSeconds(60)
         assertTrue(first.id !in log.list().map { it.id })
         assertEquals(1, folder.root.resolve("log").list()!!.size)
         log.add(first.id, LogLine(first.lines[0].item, LogLine.Result.REMOVED))
         assertEquals(1, log.list().size)
 
-        logTime = logTime.plusSeconds(47 * 3600)
+        logTime = logTime.plusSeconds(59 * 60)
         assertFalse(log.prune())
         assertEquals(0, folder.root.resolve("log").list()!!.size)
     }

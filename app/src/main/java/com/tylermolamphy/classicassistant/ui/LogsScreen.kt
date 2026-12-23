@@ -45,7 +45,7 @@ fun LogsScreen(onBack: () -> Unit, viewModel: LogsViewModel = viewModel()) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Logs") },
+                title = { Text("Recents") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -69,8 +69,8 @@ fun LogsScreen(onBack: () -> Unit, viewModel: LogsViewModel = viewModel()) {
         ) {
             item {
                 Text(
-                    if (loaded.isEmpty()) "Nothing in the last 48 hours. What you say and share will show up here."
-                    else "What you said and shared in the last 48 hours. Only kept on this phone.",
+                    if (loaded.isEmpty()) "Nothing in the last hour. What you say and share will show up here."
+                    else "What you said and shared in the last hour. Only kept on this phone.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
