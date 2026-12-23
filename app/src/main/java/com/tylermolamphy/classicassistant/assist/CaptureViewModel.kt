@@ -71,7 +71,7 @@ abstract class CaptureViewModel(
                 }
                 return@launch
             }
-            log.add(shown.captureId, LogLine(saved.item, LogLine.Result.ADDED, saved.destination))
+            log.add(shown.captureId, LogLine(saved.item, LogLine.Result.ADDED, saved.destination, saved.ref))
             updateSaved(shown.captureId) { it.copy(items = it.items + SavedRow(saved)) }
         }
     }
@@ -86,8 +86,7 @@ abstract class CaptureViewModel(
         removing.forEach { ref ->
             val item = (mutableState.value as? AssistState.Saved)?.items?.find { it.saved.ref == ref }?.saved?.item
             val error = try {
-                processor.undo(ref)
-                item?.let { log.add(captureId, LogLine(it, LogLine.Result.REMOVED)) }
+                if (item != null) processor.undo(captureId, item, ref) else processor.undo(ref)
                 null
             } catch (e: ServiceException) {
                 e.message

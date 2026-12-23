@@ -699,6 +699,41 @@ class CaptureProcessorTest {
     }
 
     @Test
+    fun `what the log says was added can be undone, once, except timers`() {
+        replyTranscript("x"); replyItems(event, task, timer("00:05:00")); replyCreated("t1", "Buy milk")
+        process(capture())
+        val undoable = logged.lines.filter { logged.canUndo(it) }
+        assertEquals(setOf(SavedRef.Event(1), SavedRef.Task("inbox1", "t1")), undoable.map { it.ref }.toSet())
+
+        val dentist = undoable.single { it.ref is SavedRef.Event }
+        // On the card and in the log
+        repeat(2) { runBlocking { processor().undo(logged.id, dentist.item, dentist.ref!!) } }
+        assertEquals(listOf("Removed: Dentist · Tue, Dec 22 · 3:00 PM – 4:00 PM"), loggedLines.filter { it.startsWith("Removed") })
+        assertEquals(listOf("Buy milk"), logged.lines.filter { logged.canUndo(it) }.map { it.item.title })
+
+        val milk = logged.lines.single { logged.canUndo(it) }
+        for ((code, reason) in listOf(404 to "It's no longer in that TickTick list.", 503 to "TickTick is having problems.")) {
+            reply("", code)
+            val error = assertThrows(ServiceException::class.java) {
+                runBlocking { processor().undo(logged.id, milk.item, milk.ref!!) }
+            }
+            assertEquals(reason, error.message)
+            assertTrue(logged.canUndo(milk))
+        }
+    }
+
+    @Test
+    fun `log entries from before 1_9_4 are shown without undo`() {
+        val directory = folder.root.resolve("log").apply { mkdirs() }
+        directory.resolve("old.json").writeText(
+            """{"id":"old","at":"2026-12-15T12:00:00Z","isShared":false,"changedAt":${logTime.toEpochMilli()},"text":"milk",
+               "lines":[{"item":{"type":"TASK","title":"Buy milk"},"result":"ADDED","detail":"Inbox"}]}"""
+        )
+        assertEquals(listOf("Added to Inbox: Buy milk"), loggedLines)
+        assertFalse(logged.canUndo(logged.lines.single()))
+    }
+
+    @Test
     fun `log explains what couldn't be done`() {
         processItems(timer("25:00:00", "Roast"), timer("00:05:00"))
         assertEquals(
