@@ -10,7 +10,7 @@ panel shows what was added, with buttons to undo it or open it in Google Calenda
 Both need an [OpenRouter](https://openrouter.ai) key. What you say and the text you
 share are sent there to work out the event. If you're offline, events and tasks are added later.
 
-**Recents >** in the app shows what was heard and shared in the last hour, and what was added.
+**Recent Actions >** in the app shows what was heard and shared in the last hour, and what was added.
 
 These were both stable features of Android until they [decided they know what's best for us.](https://arstechnica.com/ai/2026/08/google-plans-to-kill-assistant-on-your-phone-on-september-4/) So I asked Claude to make this for me. 
 

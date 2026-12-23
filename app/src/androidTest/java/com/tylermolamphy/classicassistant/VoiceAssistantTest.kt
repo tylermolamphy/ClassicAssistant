@@ -762,8 +762,8 @@ class VoiceAssistantTest {
             waitForText("Removed")
         }
         ActivityScenario.launch(MainActivity::class.java).use {
-            waitForText("Recents >")
-            compose.onNodeWithText("Recents >").performClick()
+            waitForText("Recent Actions >")
+            compose.onNodeWithText("Recent Actions >").performClick()
             waitForText("“dentist tomorrow at three”")
             compose.onNodeWithText("Added to Voice Test: Dentist", substring = true).assertIsDisplayed()
             compose.onNodeWithText("Removed: Dentist", substring = true).assertIsDisplayed()
