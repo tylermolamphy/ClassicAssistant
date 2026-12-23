@@ -36,7 +36,9 @@ import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 /** Guesses when a new word starts from how the loudness, from 0 to 1, rises and falls. */
 internal class WordDetector {
@@ -82,8 +84,14 @@ internal class WordDetector {
     }
 }
 
-/** A dot that joined for a word. [x] and [y] are where it dances, from 0 to 1. */
-internal class WordDot(val id: Int, val x: Float, val y: Float, random: Random) {
+/**
+ * A dot that joined for a word. [x] and [y] are where it dances, from 0 to 1. It sprouts from its
+ * [parent], or from the middle if there's none, and a thread links the two until it has settled.
+ */
+internal class WordDot(val id: Int, val x: Float, val y: Float, parent: WordDot?, random: Random) {
+    var parent by mutableStateOf(parent)
+        private set
+
     val radius = 3.5f + 3f * random.nextFloat()
     val color = random.nextInt(3)
     /** Whole numbers, so that the animation repeats without a jump. */
@@ -91,7 +99,36 @@ internal class WordDot(val id: Int, val x: Float, val y: Float, random: Random) 
     val offset = random.nextFloat()
     /** Grows from 0 as it pops up, and shrinks to it again once it [isLeaving]. */
     val scale = Animatable(0f)
+    /** How far it is from its parent to its own place. Goes past 1 as it bounces. */
+    val sprouted = Animatable(0f)
+    /** How visible the thread to its parent is. */
+    val thread = Animatable(1f)
     var isLeaving by mutableStateOf(false)
+
+    /** Where it is now. Never outside of where dots may dance, however far it bounces. */
+    val place: Offset
+        get() {
+            val place = lerp(parent?.place ?: Offset(0.5f, 0.5f), Offset(x, y), sprouted.value)
+            return Offset(place.x.coerceIn(0f, 1f), place.y.coerceIn(0f, 1f))
+        }
+
+    suspend fun sprout() {
+        coroutineScope {
+            launch { scale.animateTo(1f, spring(POP_DAMPING, Spring.StiffnessMediumLow)) }
+            launch { sprouted.animateTo(1f, spring(SPROUT_DAMPING, SPROUT_STIFFNESS)) }
+            launch { thread.animateTo(0f, tween(THREAD_FADE_MS, delayMillis = THREAD_HOLD_MS)) }
+        }
+        // Otherwise every dot would be kept for as long as the last one
+        parent = null
+    }
+
+    private companion object {
+        const val POP_DAMPING = 0.3f
+        const val SPROUT_DAMPING = 0.4f
+        const val SPROUT_STIFFNESS = 220f
+        const val THREAD_HOLD_MS = 350
+        const val THREAD_FADE_MS = 500
+    }
 }
 
 /** The dots for the words heard so far. */
@@ -108,15 +145,25 @@ internal class WordDots(private val random: Random = Random.Default) {
         repeat(DOTS_PER_WORD) {
             // The free-est of a few random places, so that they don't pile up
             val (x, y) = List(8) { random.nextFloat() to random.nextFloat() }.maxBy { (x, y) ->
-                dots.minOfOrNull { dot ->
-                    val across = (dot.x - x) * 4 // The space is wide and low
-                    across * across + (dot.y - y) * (dot.y - y)
-                } ?: 0f
+                dots.minOfOrNull { it.distanceTo(x, y) } ?: 0f
             }
-            dots += WordDot(nextId++, x, y, random)
+            dots += WordDot(nextId++, x, y, parentFor(x, y), random)
         }
         dots.filterNot { it.isLeaving }.dropLast(MAX_DOTS).forEach { it.isLeaving = true }
     }
+
+    /** The nearest dot, but none that this word makes leave. Null for the middle one of the row. */
+    private fun parentFor(x: Float, y: Float): WordDot? {
+        val nearest = dots.filterNot { it.isLeaving }.takeLast(MAX_DOTS - DOTS_PER_WORD)
+            .minByOrNull { it.distanceTo(x, y) } ?: return null
+        val isMiddleNearer = distance(0.5f - x, 0.5f - y) < nearest.distanceTo(x, y)
+        return nearest.takeUnless { isMiddleNearer && isInRow(ROW_DOTS / 2, count) }
+    }
+
+    private fun WordDot.distanceTo(x: Float, y: Float) = distance(this.x - x, this.y - y)
+
+    /** Squared, as it's only for comparing. The space is wide and low, so [across] counts for more. */
+    private fun distance(across: Float, down: Float) = 16 * across * across + down * down
 
     companion object {
         const val DOTS_PER_WORD = 2
@@ -144,8 +191,8 @@ private fun waveHeight(along: Float, phase: Float): Float =
 
 /**
  * A row of dots that dances once [isListening], higher the louder the user's voice is. Each word
- * adds more dots at random places, and each of the first ones takes a dot from the row. Until then
- * the row is faint and still.
+ * adds more dots, which spring out of their neighbours to random places like neurons, and each of
+ * the first ones takes a dot from the row. Until then the row is faint and still.
  *
  * Once [isSending], the dots gather at the left as [gathered] goes from 0 to 1. A wave appears,
  * which is filled in up to the share that was [sent], and they flow to the right along it.
@@ -172,7 +219,7 @@ internal fun VoiceStage(
                     dot.scale.animateTo(0f, tween(300))
                     words.dots -= dot
                 } else {
-                    dot.scale.animateTo(1f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMediumLow))
+                    dot.sprout()
                 }
             }
         }
@@ -239,30 +286,52 @@ internal fun VoiceStage(
             drawCircle(color, radius, place.copy(y = place.y.coerceIn(radius, size.height - radius)))
         }
 
-        words.dots.forEach { dot ->
-            val reach = (2 + 6 * voice).dp.toPx()
-            val angle = turn(dot.bounces, dot.offset)
-            drawDot(
-                colors[dot.color],
-                dot.radius.dp.toPx() * dot.scale.value.coerceAtLeast(0f),
-                Offset(
-                    danceX(dot.x, size.width, DANCE_MARGIN.toPx()) + reach * 0.5f * cos(angle),
-                    8.dp.toPx() + (size.height - 16.dp.toPx()) * dot.y + reach * sin(angle)
-                ),
-                lag = MAX_LAG * dot.offset,
-                angle
+        val wordReach = (2 + 6 * voice).dp.toPx()
+        val rowReach = (6 + 16 * voice).dp.toPx() * awake
+        fun wordAngle(dot: WordDot) = turn(dot.bounces, dot.offset)
+        fun rowAngle(index: Int) = turn(times = 4, offset = -index * 0.14f)
+        fun wordRadius(dot: WordDot) = dot.radius.dp.toPx() * dot.scale.value.coerceAtLeast(0f)
+        fun wordPlace(dot: WordDot): Offset {
+            val (x, y) = dot.place
+            val angle = wordAngle(dot)
+            val down = 8.dp.toPx() + (size.height - 16.dp.toPx()) * y + wordReach * sin(angle)
+            return Offset(
+                danceX(x, size.width, DANCE_MARGIN.toPx()) + wordReach * 0.5f * cos(angle),
+                // As drawDot does, so that threads end at the dot
+                down.coerceIn(wordRadius(dot), size.height - wordRadius(dot))
             )
         }
-        val reach = (6 + 16 * voice).dp.toPx() * awake
+        fun rowPlace(index: Int) = Offset(
+            center.x + (index - (ROW_DOTS - 1) / 2f) * ROW_GAP.toPx(),
+            center.y + rowReach * sin(rowAngle(index))
+        )
+
+        // Below all dots. Gone by the time that the dots have gathered.
+        words.dots.forEach { dot ->
+            // A thread goes when either of its ends does
+            val ends = minOf(dot.scale.value, dot.parent?.scale?.value ?: row[ROW_DOTS / 2].value)
+            val alpha = THREAD_ALPHA * dot.thread.value * ends.coerceIn(0f, 1f) * (1 - gathered())
+            if (alpha <= 0f) return@forEach
+            val from = dot.parent?.let(::wordPlace) ?: rowPlace(ROW_DOTS / 2)
+            drawLine(primary.copy(alpha = alpha), from, wordPlace(dot), 2.dp.toPx(), StrokeCap.Round)
+        }
+        words.dots.forEach { dot ->
+            drawDot(
+                colors[dot.color],
+                wordRadius(dot),
+                wordPlace(dot),
+                lag = MAX_LAG * dot.offset,
+                wordAngle(dot)
+            )
+        }
         row.forEachIndexed { index, shown ->
             if (shown.value == 0f) return@forEachIndexed
-            val angle = turn(times = 4, offset = -index * 0.14f)
             drawDot(
                 primary.copy(alpha = (0.3f + 0.7f * awake) * shown.value),
                 (5 + 2 * voice).dp.toPx(),
-                Offset(center.x + (index - (ROW_DOTS - 1) / 2f) * ROW_GAP.toPx(), center.y + reach * sin(angle)),
+                rowPlace(index),
                 lag = MAX_LAG * (ROW_DOTS - 1 - index) / ROW_DOTS,
-                angle
+                rowAngle(index)
             )
         }
     }
@@ -272,6 +341,9 @@ internal fun VoiceStage(
 private const val MIDDLE = 0.7f
 /** Room for the largest dot and its sideways dance. */
 private val DANCE_MARGIN = 11.dp
+
+/** The threads between new dots and those they sprout from, at their most visible. */
+private const val THREAD_ALPHA = 0.6f
 
 private const val ROW_DOTS = 5
 private val ROW_GAP = 24.dp

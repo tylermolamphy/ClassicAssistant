@@ -1,12 +1,17 @@
 package com.tylermolamphy.classicassistant
 
+import androidx.compose.ui.geometry.Offset
 import com.tylermolamphy.classicassistant.assist.WordDetector
+import com.tylermolamphy.classicassistant.assist.WordDot
 import com.tylermolamphy.classicassistant.assist.WordDots
 import com.tylermolamphy.classicassistant.assist.danceX
 import com.tylermolamphy.classicassistant.assist.flowAlong
 import com.tylermolamphy.classicassistant.assist.isInRow
+import kotlin.math.hypot
 import kotlin.random.Random
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -57,6 +62,48 @@ class ListeningDotsTest {
         assertEquals(words.dots.takeLast(WordDots.MAX_DOTS), staying)
         assertEquals(words.dots.size, words.dots.map { it.id }.toSet().size)
         assertTrue(words.dots.all { it.x in 0f..1f && it.y in 0f..1f })
+    }
+
+    @Test
+    fun `dots sprout from the nearest dot that stays`() {
+        fun distance(dot: WordDot, x: Float, y: Float) = hypot(4 * (dot.x - x), dot.y - y)
+        val words = WordDots(Random(1))
+        val levels = quiet + word
+        var known = emptyList<WordDot>()
+        repeat(30 * levels.size) { step ->
+            words.heard(levels[step % levels.size], step * 30L)
+            val new = words.dots - known.toSet()
+            new.forEach { dot ->
+                val parent = dot.parent
+                if (parent == null) {
+                    // The middle one of the row, which the fifth word takes
+                    assertTrue(words.count < 5)
+                } else {
+                    assertTrue(!parent.isLeaving && parent.id < dot.id)
+                    val others = words.dots.filter { it.id < dot.id && !it.isLeaving }.takeLast(WordDots.MAX_DOTS - 2)
+                    assertTrue(others.all { distance(it, dot.x, dot.y) >= distance(parent, dot.x, dot.y) })
+                }
+            }
+            known = words.dots.toList()
+        }
+        assertEquals(30, words.count)
+        assertNull(words.dots.first().parent)
+    }
+
+    @Test
+    fun `dots stay inside while they bounce`() = runBlocking {
+        val parent = WordDot(0, 0.3f, 0.6f, parent = null, Random(1))
+        assertEquals(Offset(0.5f, 0.5f), parent.place)
+        parent.sprouted.snapTo(1f)
+        val dot = WordDot(1, 0.9f, 0.05f, parent, Random(1))
+        assertEquals(parent.place, dot.place)
+        for (step in 0..30) {
+            dot.sprouted.snapTo(step / 10f)
+            assertTrue(dot.place.x in 0f..1f && dot.place.y in 0f..1f)
+        }
+        dot.sprouted.snapTo(1f)
+        assertEquals(0.9f, dot.place.x, 0.001f)
+        assertEquals(0.05f, dot.place.y, 0.001f)
     }
 
     @Test
