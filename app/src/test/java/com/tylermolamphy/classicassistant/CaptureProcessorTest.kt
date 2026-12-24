@@ -594,7 +594,7 @@ class CaptureProcessorTest {
     @Test
     fun `nothing is added if it is discarded while being understood`() {
         val capture = share("Lunch tomorrow at 1pm")
-        answerAfter("""{"choices":[{"message":{"content":"${lunch.replace("\"", "\\\"")}"}}]}""") { store.remove(capture.id) }
+        answerAfter(sharedReply(lunch)) { store.remove(capture.id) }
         assertEquals(Outcome.Nothing, process(capture))
         assertTrue(events.saved.isEmpty() && store.list().isEmpty())
     }
@@ -743,7 +743,7 @@ class CaptureProcessorTest {
         for ((expected, run) in listOf<Pair<String, () -> Unit>>(
             "Nothing to add was found" to { processItems() },
             "No words were heard" to { replyTranscript(" "); process(capture()) },
-            "No event found" to { replyShared("""{"has_event":false}"""); process(share("hello")) },
+            "No event found" to { replyShared(); process(share("hello")) },
             "Not added yet. Add your OpenRouter key in Settings." to {
                 config = config.copy(openRouterKey = null); process(share("hello"))
             }
@@ -757,7 +757,7 @@ class CaptureProcessorTest {
     @Test
     fun `discarding is logged and stays that way`() {
         val capture = share("Lunch tomorrow at 1pm")
-        answerAfter("""{"choices":[{"message":{"content":"${lunch.replace("\"", "\\\"")}"}}]}""") {
+        answerAfter(sharedReply(lunch)) {
             log.discarded(capture.id)
             store.remove(capture.id)
         }
@@ -794,9 +794,12 @@ class CaptureProcessorTest {
     }
 
     private fun share(text: String): Capture = store.addText(text, tuesdayEvening)
-    private fun replyShared(json: String) =
-        reply("""{"choices":[{"message":{"content":"${json.replace("\"", "\\\"")}"}}]}""")
-    private val lunch = """{"has_event":true,"title":"Lunch","start_date":"2026-12-16","start_time":"13:00"}"""
+    private fun sharedReply(vararg events: String): String {
+        val json = events.joinToString(",", """{"events":[""", "]}")
+        return """{"choices":[{"message":{"content":"${json.replace("\"", "\\\"")}"}}]}"""
+    }
+    private fun replyShared(vararg events: String) = reply(sharedReply(*events))
+    private val lunch = """{"title":"Lunch","start_date":"2026-12-16","start_time":"13:00"}"""
 
     @Test
     fun `shared text goes to the calendar without a transcription`() {
@@ -809,8 +812,19 @@ class CaptureProcessorTest {
         val request = requests().single()
         assertEquals("/or/chat/completions", request.path)
         val body = request.body.readUtf8()
-        assertTrue(body, "shared_event" in body && "Lunch tomorrow at 1pm" in body && "\"data_collection\":\"deny\"" in body)
+        assertTrue(body, "shared_events" in body && "Lunch tomorrow at 1pm" in body && "\"data_collection\":\"deny\"" in body)
         assertEquals(0, folder.root.resolve("captures").list()!!.size)
+    }
+
+    @Test
+    fun `shared text can have several events, each with the text`() {
+        val text = "Practice Jul 4th, 12th and 15th at 5. Bring water"
+        val days = listOf("2027-07-04", "2027-07-12", "2027-07-15")
+        replyShared(*days.map { """{"title":"Practice","start_date":"$it","start_time":"17:00"}""" }.toTypedArray())
+        assertEquals(List(3) { "Practice" }, process(share(text)).titles)
+        assertEquals(days, events.saved.map { it.startDate.toString() })
+        assertEquals(List(3) { text }, events.saved.map { it.description })
+        assertEquals(3, logged.lines.count { logged.canUndo(it) })
     }
 
     @Test
@@ -838,7 +852,7 @@ class CaptureProcessorTest {
 
     @Test
     fun `shared text without an event is dropped`() {
-        replyShared("""{"has_event":false}""")
+        replyShared()
         assertEquals(Outcome.NotUnderstood("https://x.y"), process(share("https://x.y")))
         assertTrue(store.list().isEmpty() && events.saved.isEmpty())
     }

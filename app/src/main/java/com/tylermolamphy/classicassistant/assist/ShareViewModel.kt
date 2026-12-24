@@ -9,7 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** Adds the event described by shared text to the calendar. */
+/** Adds the events described by shared text to the calendar. */
 class ShareViewModel(application: Application, private val savedState: SavedStateHandle) :
     CaptureViewModel(application, onScreen = false, initial = AssistState.Thinking(sent = 1f)) {
 
@@ -18,7 +18,7 @@ class ShareViewModel(application: Application, private val savedState: SavedStat
     /** The app was killed after storing the text, which is then handled in the background. */
     val isHandledElsewhere: Boolean get() = job == null && savedState.get<Boolean>(STORED) == true
 
-    /** Only the first call does anything, so that recreating the screen can't add the event again. */
+    /** Only the first call does anything, so that recreating the screen can't add anything again. */
     fun start(text: String) {
         if (job != null || isHandledElsewhere) return
         job = viewModelScope.launch { mutableState.value = add(text) }

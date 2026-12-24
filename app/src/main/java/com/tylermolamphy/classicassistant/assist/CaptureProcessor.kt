@@ -208,7 +208,7 @@ class CaptureProcessor(
 
         if (capture.entries == null) {
             val items = if (capture.isShared) {
-                listOfNotNull(SharedTextExtractor.extract(client, config.textModel, transcript, capture.spokenAtTime))
+                SharedTextExtractor.extract(client, config.textModel, transcript, capture.spokenAtTime)
             } else {
                 IntentExtractor.extract(client, config.textModel, transcript, capture.spokenAtTime)
             }
@@ -349,8 +349,9 @@ class CaptureProcessor(
     private suspend fun saveEvent(index: Int, progress: Progress, capture: Capture): SavedItem {
         val entry = progress.entries[index]
         val item = entry.item
-        // With several items the transcript is mostly about other things
-        val transcript = capture.transcript?.takeIf { capture.entries?.size == 1 }
+        // With several items a transcript is mostly about other things. Shared text is kept anyway, as
+        // it may have details that aren't in any other field.
+        val transcript = capture.transcript?.takeIf { capture.isShared || capture.entries?.size == 1 }
         val description = InputValidation.truncate(
             listOfNotNull(item.notes, transcript).filter { it.isNotBlank() }.joinToString("\n\n"),
             InputValidation.MAX_DESCRIPTION_LENGTH
