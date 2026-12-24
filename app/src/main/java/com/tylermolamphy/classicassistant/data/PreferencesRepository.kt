@@ -5,12 +5,15 @@ import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.tylermolamphy.classicassistant.assist.InboxReminders
 import com.tylermolamphy.classicassistant.assist.VoiceConfig
 import com.tylermolamphy.classicassistant.assist.WordCorrection
+import java.time.LocalTime
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.SerializationException
@@ -33,6 +36,10 @@ class PreferencesRepository(private val context: Context) {
         private val TICKTICK_PROJECT_ID = stringPreferencesKey("ticktick_project_id")
         private val TICKTICK_PROJECT_NAME = stringPreferencesKey("ticktick_project_name")
         private val WORD_CORRECTIONS = stringPreferencesKey("word_corrections")
+
+        private val INBOX_REMINDERS = booleanPreferencesKey("inbox_reminders")
+        /** Such as "09:00,17:30". */
+        private val INBOX_REMINDER_TIMES = stringPreferencesKey("inbox_reminder_times")
 
         private val CORRECTIONS_FORMAT = ListSerializer(WordCorrection.serializer())
         private val JSON = Json { ignoreUnknownKeys = true }
@@ -75,6 +82,24 @@ class PreferencesRepository(private val context: Context) {
         Log.e("PreferencesRepository", "Word corrections can't be read", e)
         emptyList()
     }
+
+    val inboxReminders: Flow<InboxReminders> = context.dataStore.data.map { it.inboxReminders() }
+
+    /** Whether one is saved, without decrypting it. */
+    val hasTickTickToken: Flow<Boolean> = context.dataStore.data.map { TICKTICK_TOKEN in it }
+
+    suspend fun updateInboxReminders(change: (InboxReminders) -> InboxReminders) {
+        context.dataStore.edit { prefs ->
+            val changed = change(prefs.inboxReminders())
+            prefs[INBOX_REMINDERS] = changed.enabled
+            prefs.setOrRemove(INBOX_REMINDER_TIMES, changed.times.joinToString(",").ifEmpty { null })
+        }
+    }
+
+    private fun Preferences.inboxReminders() = InboxReminders(
+        enabled = this[INBOX_REMINDERS] ?: false,
+        times = this[INBOX_REMINDER_TIMES]?.split(',')?.map(LocalTime::parse).orEmpty()
+    )
 
     /** Null removes the key. */
     suspend fun setOpenRouterKey(key: String?) = setSecret(OPENROUTER_KEY, key)
