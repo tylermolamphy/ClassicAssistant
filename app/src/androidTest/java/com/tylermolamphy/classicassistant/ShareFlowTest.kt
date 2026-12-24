@@ -159,7 +159,11 @@ class ShareFlowTest {
     private val tomorrow = LocalDate.now().plusDays(1)
 
     private fun answerWith(vararg fields: Pair<String, String>) {
-        answer = JSONObject(mapOf("has_event" to true, *fields))
+        answerWithAll(mapOf(*fields))
+    }
+
+    private fun answerWithAll(vararg events: Map<String, String>) {
+        answer = JSONObject().put("events", JSONArray(events.map { JSONObject(it) }))
     }
 
     private fun answerWithLunch() =
@@ -223,6 +227,22 @@ class ShareFlowTest {
         share("Lunch tomorrow at 1pm").use {
             waitForText("Undo")
             compose.onNodeWithText("Undo").performClick()
+            compose.waitUntil(10_000) { events().isEmpty() }
+            waitForText("Removed")
+        }
+    }
+
+    @Test
+    fun severalEvents_areAllAdded_andCanBeUndone() {
+        val days = listOf(1L, 9L, 12L).map { LocalDate.now().plusDays(it) }
+        answerWithAll(*days.map { mapOf("title" to "Practice", "start_date" to "$it", "start_time" to "17:00") }.toTypedArray())
+        share("Practice on three days at 5").use {
+            waitForText("3 events added to Share Test")
+            assertEquals(days.map { it.atTime(17, 0) }, events().map { it.start }.sorted())
+            compose.onAllNodesWithText("Undo")[1].performClick()
+            compose.waitUntil(10_000) { events().size == 2 }
+            assertEquals(listOf(days[0], days[2]).map { it.atTime(17, 0) }, events().map { it.start }.sorted())
+            compose.onNodeWithText("Undo all").performClick()
             compose.waitUntil(10_000) { events().isEmpty() }
             waitForText("Removed")
         }
@@ -310,7 +330,7 @@ class ShareFlowTest {
 
     @Test
     fun textWithoutAnEvent_addsNothing() {
-        answer = JSONObject(mapOf("has_event" to false))
+        answerWithAll()
         share("https://example.com").use {
             waitForText("No event found")
             compose.onNodeWithTag("assistPanel", useUnmergedTree = true).assertExists()

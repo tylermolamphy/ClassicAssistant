@@ -12,6 +12,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZonedDateTime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -140,8 +141,14 @@ class CaptureProcessor(
         else -> null
     }
 
+    /** Like the other [undo], and notes in the log that [item] from the capture was removed. */
+    suspend fun undo(captureId: String, item: SpokenItem, ref: SavedRef) = withContext(NonCancellable) {
+        undo(ref)
+        withContext(Dispatchers.IO) { log.removed(captureId, item, ref) }
+    }
+
     /**
-     * Removes something that was just saved, even if the caller goes away in the meantime.
+     * Removes something that was saved, even if the caller goes away in the meantime.
      * Throws [ServiceException] if it can't.
      */
     suspend fun undo(ref: SavedRef) {
@@ -201,7 +208,7 @@ class CaptureProcessor(
 
         if (capture.entries == null) {
             val items = if (capture.isShared) {
-                listOfNotNull(SharedTextExtractor.extract(client, config.textModel, transcript, capture.spokenAtTime))
+                SharedTextExtractor.extract(client, config.textModel, transcript, capture.spokenAtTime)
             } else {
                 IntentExtractor.extract(client, config.textModel, transcript, capture.spokenAtTime)
             }
@@ -251,7 +258,7 @@ class CaptureProcessor(
                     if (!noted && removed(item)) return@withContext
                     if (!noted) stuck += item
                     saved[index] = item
-                    log.add(capture.id, LogLine(item.item, LogLine.Result.ADDED, item.destination))
+                    log.add(capture.id, LogLine(item.item, LogLine.Result.ADDED, item.destination, item.ref))
                     onSaved(item)
                 }
             } catch (e: CancellationException) {
@@ -342,8 +349,9 @@ class CaptureProcessor(
     private suspend fun saveEvent(index: Int, progress: Progress, capture: Capture): SavedItem {
         val entry = progress.entries[index]
         val item = entry.item
-        // With several items the transcript is mostly about other things
-        val transcript = capture.transcript?.takeIf { capture.entries?.size == 1 }
+        // With several items a transcript is mostly about other things. Shared text is kept anyway, as
+        // it may have details that aren't in any other field.
+        val transcript = capture.transcript?.takeIf { capture.isShared || capture.entries?.size == 1 }
         val description = InputValidation.truncate(
             listOfNotNull(item.notes, transcript).filter { it.isNotBlank() }.joinToString("\n\n"),
             InputValidation.MAX_DESCRIPTION_LENGTH

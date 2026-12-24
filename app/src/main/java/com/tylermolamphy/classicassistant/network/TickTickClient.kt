@@ -65,7 +65,10 @@ class TickTickClient(
         ).tasks.orEmpty()
 
     suspend fun deleteTask(projectId: String, taskId: String) {
-        http.send(SERVICE, request("project", projectId, "task", taskId).delete().build())
+        http.send(SERVICE, request("project", projectId, "task", taskId).delete().build()) { code, _ ->
+            if (code == 404) ServiceException("It's no longer in that $SERVICE list.", retryable = false)
+            else httpError(SERVICE, code)
+        }
     }
 
     private fun request(vararg path: String): Request.Builder {

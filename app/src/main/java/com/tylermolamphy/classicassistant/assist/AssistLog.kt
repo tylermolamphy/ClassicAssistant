@@ -17,7 +17,13 @@ import kotlinx.serialization.json.Json
 
 /** Something that happened to one item. [detail] is where it was added, or why it couldn't be. */
 @Serializable
-data class LogLine(val item: SpokenItem, val result: Result, val detail: String = "") {
+data class LogLine(
+    val item: SpokenItem,
+    val result: Result,
+    val detail: String = "",
+    /** What was added or removed. Null if it was refused, or logged before version 1.9.4. */
+    val ref: SavedRef? = null
+) {
     enum class Result { ADDED, REFUSED, REMOVED }
 }
 
@@ -37,6 +43,12 @@ data class LogEntry(
     val status: String? = null
 ) {
     val time: ZonedDateTime get() = ZonedDateTime.parse(at)
+
+    /** Whether [line] says that something was added which can still be removed. */
+    fun canUndo(line: LogLine): Boolean =
+        line.result == LogLine.Result.ADDED && line.ref != null && line.ref !is SavedRef.Clock && !isRemoved(line.ref)
+
+    fun isRemoved(ref: SavedRef): Boolean = lines.any { it.result == LogLine.Result.REMOVED && it.ref == ref }
 }
 
 /**
@@ -58,6 +70,11 @@ class AssistLog(
 
     /** Adds [line] to an entry, if there still is one. */
     fun add(id: String, line: LogLine) = edit(id) { it?.copy(lines = it.lines + line) }
+
+    /** Notes that [item] was removed. Does nothing if that's already known, as it can be undone in two places. */
+    fun removed(id: String, item: SpokenItem, ref: SavedRef) = edit(id) { entry ->
+        entry?.takeUnless { it.isRemoved(ref) }?.let { it.copy(lines = it.lines + LogLine(item, LogLine.Result.REMOVED, ref = ref)) }
+    }
 
     /** Notes that the user doesn't want what wasn't added yet. */
     fun discarded(id: String) = edit(id) { it?.copy(status = DISCARDED) }

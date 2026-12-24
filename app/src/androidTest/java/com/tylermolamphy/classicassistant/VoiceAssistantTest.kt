@@ -777,6 +777,29 @@ class VoiceAssistantTest {
         }
     }
 
+    @Test
+    fun recents_canUndo_afterTheCardIsGone() {
+        items = listOf(dentist(), task("Buy milk"), timer("00:10:00"))
+        launch().use { waitForText("Undo all") }
+        ActivityScenario.launch(LogsActivity::class.java).use {
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("Undo").fetchSemanticsNodes().size == 2 }
+            compose.onNodeWithContentDescription("Undo Dentist").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("Removed: Dentist", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            assertTrue(eventTitles().isEmpty())
+            compose.onNodeWithContentDescription("Undo Dentist").assertDoesNotExist()
+
+            tickTickUp = false
+            compose.onNodeWithContentDescription("Undo Buy milk").performClick()
+            waitForText("Couldn't undo. Couldn't reach TickTick.")
+            tickTickUp = true
+            compose.onNodeWithContentDescription("Undo Buy milk").performClick()
+            waitForText("Removed: Buy milk")
+            assertTrue(requests.toString(), "DELETE /open/v1/project/inbox1/task/t1" in requests)
+            compose.onNodeWithText("Undo").assertDoesNotExist()
+            compose.onNodeWithText("Couldn't undo.", substring = true).assertDoesNotExist()
+        }
+    }
+
     private val audio = context.getSystemService(AudioManager::class.java)
     private val streams = listOf(
         AudioManager.STREAM_MUSIC, AudioManager.STREAM_RING, AudioManager.STREAM_NOTIFICATION,
