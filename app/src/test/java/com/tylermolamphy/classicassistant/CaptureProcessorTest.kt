@@ -9,6 +9,7 @@ import com.tylermolamphy.classicassistant.assist.Entry
 import com.tylermolamphy.classicassistant.assist.EventStore
 import com.tylermolamphy.classicassistant.assist.LogLine
 import com.tylermolamphy.classicassistant.assist.Outcome
+import com.tylermolamphy.classicassistant.assist.Question
 import com.tylermolamphy.classicassistant.assist.SavedItem
 import com.tylermolamphy.classicassistant.assist.SavedRef
 import com.tylermolamphy.classicassistant.assist.SpokenItem
@@ -76,6 +77,13 @@ class CaptureProcessorTest {
                     id > afterId && id !in except && it.title == event.title &&
                         it.startDate == event.startDate && it.startTime == event.startTime
                 }?.let { it.first to "Home" }
+        /** Titles of what is in the calendar whenever something is added. */
+        var busy = listOf<String>()
+        var exceptions = setOf<Long>()
+        override suspend fun overlapping(event: CalendarEvent, except: Set<Long>): List<String> {
+            exceptions = except
+            return busy
+        }
         var deleteError: Exception? = null
         val deleted = mutableListOf<Long>()
         override suspend fun delete(eventId: Long): Boolean {
@@ -855,5 +863,92 @@ class CaptureProcessorTest {
         replyShared()
         assertEquals(Outcome.NotUnderstood("https://x.y"), process(share("https://x.y")))
         assertTrue(store.list().isEmpty() && events.saved.isEmpty())
+    }
+
+    private fun answer(capture: Capture, index: Int, add: Boolean) = runBlocking { processor().answer(capture.id, index, add) }
+    private val Outcome.questions get() = (this as Outcome.Saved).questions
+
+    @Test
+    fun `an overlapping event is only added once the user says so`() {
+        events.busy = listOf("Lunch")
+        replyTranscript("dentist tuesday at 3"); replyItems(event)
+        val capture = capture()
+        val question = process(capture).questions.single()
+        assertEquals("Dentist", question.item.title)
+        assertEquals(listOf("Lunch"), question.overlaps)
+        assertEquals("1 event overlaps with others. Waiting for your answer.", log.list().single().status)
+        // Still asked if it's tried again before there is an answer
+        assertEquals(listOf(question), process(capture).questions)
+        assertTrue(events.saved.isEmpty())
+
+        answer(capture, question.index, add = true)
+        assertEquals(listOf("Dentist"), process(capture).titles)
+        assertEquals(1, events.saved.size)
+        assertNull(log.list().single().status)
+        assertTrue(store.list().isEmpty())
+        assertEquals("Nothing was sent again", 2, requests().size)
+    }
+
+    @Test
+    fun `an overlapping event that isn't wanted is never added`() {
+        events.busy = listOf("Lunch")
+        replyTranscript("dentist tuesday at 3"); replyItems(event)
+        val capture = capture()
+        process(capture)
+        answer(capture, 0, add = false)
+        // Too late to change it
+        answer(capture, 0, add = true)
+        assertEquals(Outcome.Declined, process(capture))
+        assertTrue(events.saved.isEmpty() && store.list().isEmpty())
+        val entry = log.list().single()
+        assertNull(entry.status)
+        assertEquals(LogLine.Result.DECLINED, entry.lines.single().result)
+        assertFalse(entry.canUndo(entry.lines.single()))
+        assertEquals("Not added, as it overlaps: Dentist · Tue, Dec 22 · 3:00 PM – 4:00 PM", entry.lines.single().describe(false).replace('\u202f', ' '))
+    }
+
+    @Test
+    fun `an overlapping event is added without an answer once there is room`() {
+        events.busy = listOf("Lunch")
+        replyTranscript("dentist tuesday at 3"); replyItems(event)
+        val capture = capture()
+        process(capture)
+        events.busy = emptyList()
+        assertEquals(listOf("Dentist"), process(capture).titles)
+    }
+
+    @Test
+    fun `an overlapping event doesn't hold back the rest`() {
+        events.busy = listOf("Lunch")
+        replyTranscript("dentist, milk and a timer")
+        replyItems(event, task, """{"type":"timer","title":"","duration":"00:05:00"}""")
+        loseReply()
+        val capture = capture()
+        val outcome = process(capture) as Outcome.Saved
+        assertEquals(listOf(0), outcome.questions.map { it.index })
+        // The event isn't counted, as it's not retried without an answer
+        assertEquals(Unsaved(1, null), outcome.unsaved)
+        assertEquals(listOf(1), store.get(capture.id)!!.unsaved.map { entry -> store.get(capture.id)!!.entries!!.indexOf(entry) })
+    }
+
+    @Test
+    fun `events from the same recording may overlap`() {
+        replyTranscript("dentist tuesday at 3, and call Bob at 3"); replyItems(event, event.replace("Dentist", "Call Bob"))
+        process(capture())
+        assertEquals(setOf(1L), events.exceptions)
+        assertEquals(2, events.saved.size)
+    }
+
+    @Test
+    fun `overlaps are described without saying too much`() {
+        fun describe(vararg titles: String, withTitles: Boolean = true) =
+            Question(0, SpokenItem(SpokenItem.Type.EVENT, "Dentist"), titles.toList()).describeOverlaps(withTitles)
+        assertEquals("Overlaps with Lunch", describe("Lunch"))
+        assertEquals("Overlaps with Lunch and Gym", describe("Lunch", "Gym"))
+        assertEquals("Overlaps with Lunch and 2 more", describe("Lunch", "Gym", "Work"))
+        assertEquals("Overlaps with Lunch and 1 more", describe("", "Lunch"))
+        assertEquals("Overlaps with another event", describe(""))
+        assertEquals("Overlaps with another event", describe("Lunch", withTitles = false))
+        assertEquals("Overlaps with 2 other events", describe("Lunch", "Gym", withTitles = false))
     }
 }

@@ -12,6 +12,7 @@ import android.net.Uri
 import android.provider.CalendarContract
 import android.text.SpannableString
 import android.text.style.StyleSpan
+import android.view.KeyEvent
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -246,6 +247,32 @@ class ShareFlowTest {
             compose.waitUntil(10_000) { events().isEmpty() }
             waitForText("Removed")
         }
+    }
+
+    private fun answerWhenAsked(keyCode: Int, expected: String) {
+        answerWithLunch()
+        share("Lunch tomorrow at 1pm").use { waitForText("Event added to Share Test") }
+        answerWith("title" to "Call", "start_date" to "$tomorrow", "start_time" to "13:30")
+        share("Call tomorrow at 1:30pm").use { scenario ->
+            waitForText("Overlaps with Lunch")
+            assertEquals(1, events().size)
+            compose.waitUntil(10_000) { var focused = false; scenario.onActivity { focused = it.hasWindowFocus() }; focused }
+            instrumentation.sendKeyDownUpSync(keyCode)
+            waitForText(expected)
+        }
+    }
+
+    @Test
+    fun overlappingEvent_volumeUp_addsItAnyway() {
+        answerWhenAsked(KeyEvent.KEYCODE_VOLUME_UP, "Event added to Share Test")
+        assertEquals(listOf("Call", "Lunch"), events().map { it.title }.sorted())
+    }
+
+    @Test
+    fun overlappingEvent_volumeDown_doesntAddIt() {
+        answerWhenAsked(KeyEvent.KEYCODE_VOLUME_DOWN, "Not added")
+        assertEquals(listOf("Lunch"), events().map { it.title })
+        assertTrue(AssistGraph.captureStore(context).list().isEmpty())
     }
 
     @Test

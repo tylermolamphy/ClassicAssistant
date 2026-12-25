@@ -156,6 +156,7 @@ internal fun LogLine.describe(is24Hour: Boolean): String {
         }
         LogLine.Result.REFUSED -> item.notSetTitle()
         LogLine.Result.REMOVED -> "Removed"
+        LogLine.Result.DECLINED -> "Not added, as it overlaps"
     }
     val what = listOfNotNull(item.title.ifBlank { null }, item.describeWhen(is24Hour)).joinToString(" · ")
     val line = if (what.isEmpty()) heading else "$heading: $what"

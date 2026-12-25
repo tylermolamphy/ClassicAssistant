@@ -93,6 +93,8 @@ private const val SAVED_VISIBLE_MS = 3_000L
 private const val EXTRA_ITEM_VISIBLE_MS = 1_500L
 private const val MESSAGE_VISIBLE_MS = 3_000L
 private const val ACTION_VISIBLE_MS = 8_000L
+/** After this a notification asks instead. */
+private const val QUESTION_VISIBLE_MS = 30_000L
 
 private const val RESIZE_MS = 500
 
@@ -124,10 +126,14 @@ fun AssistPanel(
     onUndoAll: () -> Unit,
     onEdit: (SavedRef) -> Unit,
     onAddToCalendar: (Rejected) -> Unit,
+    /** Whether to add the event that is asked about. */
+    onAnswer: (Boolean) -> Unit,
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
     onClose: () -> Unit,
     onHidden: () -> Unit,
+    /** Whether the titles of events that were already there may be shown, which they mustn't on the lock screen. */
+    showExistingEvents: Boolean = true,
     /** What the button that opens a single added item says. */
     editLabel: String = "Edit"
 ) {
@@ -149,7 +155,7 @@ fun AssistPanel(
 
     val haptics = LocalHapticFeedback.current
     LaunchedEffect(state::class) {
-        if (state is AssistState.Listening || state is AssistState.Saved) {
+        if (state is AssistState.Listening || state is AssistState.Asking || state is AssistState.Saved) {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         }
     }
@@ -218,6 +224,7 @@ fun AssistPanel(
                             is AssistState.Saved -> SavedContent(
                                 current, showDone, onUndo, onUndoAll, onEdit, onAddToCalendar, onRetry, onOpenSettings, onClose, editLabel
                             )
+                            is AssistState.Asking -> AskingContent(current, showExistingEvents, onAnswer)
                             is AssistState.Message -> {
                                 Title(current.title)
                                 current.detail?.let { Detail(it) }
@@ -243,6 +250,7 @@ private fun AutoClose(state: AssistState, keepOpen: Boolean, onClose: () -> Unit
     LaunchedEffect(state, keepOpen) {
         val visibleMs = when {
             keepOpen -> null
+            state is AssistState.Asking -> QUESTION_VISIBLE_MS
             state is AssistState.Saved -> when {
                 state.items.any { it.status == SavedRow.Status.REMOVING } -> null
                 state.unsaved?.reason != null || state.rejected.isNotEmpty() -> ACTION_VISIBLE_MS
@@ -342,6 +350,38 @@ private fun SavedContent(
     if (state.items.any { (it.saved.ref as? SavedRef.Clock)?.isTimer == false }) {
         Spacer(Modifier.height(ALARM_TOAST_CLEARANCE).testTag("alarmToastClearance"))
     }
+}
+
+/** Asks whether to add an event that overlaps with others. */
+@Composable
+private fun AskingContent(state: AssistState.Asking, showExistingEvents: Boolean, onAnswer: (Boolean) -> Unit) {
+    val item = state.question.item
+    Text(
+        text = if (state.count == 1) "Add anyway?" else "Add anyway? (${state.position} of ${state.count})",
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        textAlign = TextAlign.Center
+    )
+    Title(item.withBoldCorrections(item.title))
+    item.describeWhen(DateFormat.is24HourFormat(LocalContext.current))?.let { Detail(it) }
+    Text(
+        text = state.question.describeOverlaps(withTitles = showExistingEvents),
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.error,
+        textAlign = TextAlign.Center,
+        maxLines = 3,
+        overflow = TextOverflow.Ellipsis
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = { onAnswer(false) }) { Text("No") }
+        TextButton(onClick = { onAnswer(true) }) { Text("Yes") }
+    }
+    Text(
+        text = "Volume up: yes · Volume down: no",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center
+    )
 }
 
 /** A timer or alarm that couldn't be set, and why. */

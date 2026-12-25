@@ -1,6 +1,8 @@
 package com.tylermolamphy.classicassistant
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -11,9 +13,11 @@ import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
 import android.media.AudioTrack
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.CalendarContract
 import android.view.KeyEvent
 import androidx.compose.ui.geometry.Offset
@@ -74,6 +78,7 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
 import java.util.Collections
@@ -308,7 +313,7 @@ class VoiceAssistantTest {
         val before = calendars.newestEventId()
         val other = calendars.insertEvent(calendarId, spokenEvent("Dentist", "14:00").toCalendarEvent(""))!!
 
-        val ref = resume(Entry(item, eventsBefore = before)).items.single().ref as SavedRef.Event
+        val ref = resume(Entry(item, eventsBefore = before, addAnyway = true)).items.single().ref as SavedRef.Event
         assertTrue(ref.eventId > other)
         assertEquals(3, eventTitles().size)
     }
@@ -1134,7 +1139,8 @@ class VoiceAssistantTest {
         }
 
         // The other correction wasn't needed, so its word isn't bold
-        items = listOf(dentist(), task("Wash the Mazda"))
+        // At another time, as it would overlap with the first one
+        items = listOf(dentist().put("start_time", "09:00"), task("Wash the Mazda"))
         launch().use {
             waitForText("2 items added")
             assertEquals(emptyList<String>(), boldIn("Dentist"))
@@ -1160,6 +1166,167 @@ class VoiceAssistantTest {
             corrections.applyTo("MOSH-PIT's She\u2019s von \u00dcBER C++ caf\u00e9 caf2 moshpit")
         )
     }
+
+    private val calendars = CalendarRepository(context.contentResolver)
+
+    /** Something from 14:30 to 15:30 tomorrow, which [dentist] overlaps with. */
+    private fun addMeeting() = runBlocking {
+        calendars.insertEvent(calendarId, spokenEvent("Meeting", "14:30").toCalendarEvent(""))!!
+    }
+
+    private fun pressWhenAsked(keyCode: Int, afterwards: (ActivityScenario<AssistActivity>) -> Unit) {
+        addMeeting()
+        items = listOf(dentist())
+        val before = volumes()
+        try {
+            launch().use { scenario ->
+                waitForText("Add anyway?")
+                compose.onNodeWithText("Dentist").assertExists()
+                compose.onNodeWithText("Overlaps with Meeting").assertExists()
+                assertEquals(listOf("Meeting"), eventTitles())
+                compose.waitUntil(10_000) { !volumeSliderShown() }
+                waitForFocus(scenario)
+                press(keyCode)
+                afterwards(scenario)
+                Thread.sleep(700)
+                assertFalse("The volume slider appeared", volumeSliderShown())
+                assertEquals(before, volumes())
+            }
+        } finally {
+            restore(before)
+        }
+        assertTrue(AssistGraph.captureStore(context).list().isEmpty())
+    }
+
+    @Test
+    fun overlappingEvent_volumeUp_addsItAnyway() = pressWhenAsked(KeyEvent.KEYCODE_VOLUME_UP) {
+        waitForText("Event added to Voice Test")
+        assertEquals(listOf("Dentist", "Meeting"), eventTitles().sorted())
+    }
+
+    @Test
+    fun overlappingEvent_volumeDown_doesntAddIt() = pressWhenAsked(KeyEvent.KEYCODE_VOLUME_DOWN) {
+        waitForText("Not added")
+        assertEquals(listOf("Meeting"), eventTitles())
+    }
+
+    @Test
+    fun overlappingEvent_goingBack_doesntAddIt() = pressWhenAsked(KeyEvent.KEYCODE_BACK) {
+        waitForText("Not added")
+        assertEquals(listOf("Meeting"), eventTitles())
+    }
+
+    @Test
+    fun overlappingEvents_areAskedAboutOneByOne_afterTheRestIsAdded() {
+        addMeeting()
+        items = listOf(dentist(), task("Buy milk"), dentist().put("title", "Haircut").put("start_time", "15:15"))
+        launch().use {
+            waitForText("Add anyway? (1 of 2)")
+            compose.onNodeWithText("Dentist").assertExists()
+            assertEquals(1, taskCount.get())
+            compose.onNodeWithText("No").performClick()
+            waitForText("Add anyway? (2 of 2)")
+            compose.onNodeWithText("Haircut").assertExists()
+            compose.onNodeWithText("Yes").performClick()
+            waitForText("2 items added")
+            compose.onNodeWithText("Buy milk").assertExists()
+        }
+        assertEquals(listOf("Haircut", "Meeting"), eventTitles().sorted())
+    }
+
+    private val notifications = context.getSystemService(NotificationManager::class.java)
+
+    private fun allowNotifications() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation
+                .grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    /** Leaves the question on screen, and returns the notification that asks it instead. */
+    private fun leaveQuestion(): Notification {
+        allowNotifications()
+        notifications.cancelAll()
+        addMeeting()
+        items = listOf(dentist())
+        launch().use { waitForText("Add anyway?") }
+        fun question() = notifications.activeNotifications.map { it.notification }
+            .find { it.extras.getCharSequence(Notification.EXTRA_TITLE).toString() == "Add “Dentist” anyway?" }
+        waitUntil(30_000) { question() != null }
+        assertEquals(listOf("Meeting"), eventTitles())
+        return question()!!
+    }
+
+    /** Compose's own waits need a screen to be open. */
+    private fun waitUntil(timeoutMs: Long, condition: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        while (!condition()) {
+            assertTrue("Timed out", SystemClock.elapsedRealtime() < end)
+            Thread.sleep(100)
+        }
+    }
+
+    @Test
+    fun unansweredQuestion_isAskedByANotification_yes() {
+        val notification = leaveQuestion()
+        assertTrue("Overlaps with Meeting" in notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        notification.actions.single { it.title == "Yes" }.actionIntent.send()
+        waitUntil(30_000) { eventTitles().sorted() == listOf("Dentist", "Meeting") }
+        waitUntil(10_000) { AssistGraph.captureStore(context).list().isEmpty() }
+        waitUntil(10_000) {
+            notifications.activeNotifications.map { it.notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString() }
+                .filter { "Dentist" in it } == listOf("Added: Dentist")
+        }
+        notifications.cancelAll()
+    }
+
+    @Test
+    fun unansweredQuestion_isAskedByANotification_no() {
+        leaveQuestion().actions.single { it.title == "No" }.actionIntent.send()
+        waitUntil(30_000) { AssistGraph.captureStore(context).list().isEmpty() }
+        waitUntil(10_000) { notifications.activeNotifications.none { "question" in it.tag.orEmpty() } }
+        assertEquals(listOf("Meeting"), eventTitles())
+    }
+
+    @Test
+    fun onlyWhatTakesUpTime_overlaps() = runBlocking {
+        fun add(title: String, start: String, end: String, day: LocalDate = tomorrow, vararg extra: Pair<String, Any>) {
+            fun millis(time: String) = day.atTime(LocalTime.parse(time)).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, ContentValues().apply {
+                put(CalendarContract.Events.CALENDAR_ID, calendarId)
+                put(CalendarContract.Events.TITLE, title)
+                put(CalendarContract.Events.EVENT_TIMEZONE, ZoneId.systemDefault().id)
+                put(CalendarContract.Events.DTSTART, millis(start))
+                if (extra.none { it.first == CalendarContract.Events.RRULE }) put(CalendarContract.Events.DTEND, millis(end))
+                extra.forEach { (key, value) -> if (value is Int) put(key, value) else put(key, value.toString()) }
+            })!!
+        }
+        // Before, after, and on another day
+        add("Ends as it starts", "14:00", "15:00")
+        add("Starts as it ends", "16:00", "17:00")
+        add("Next day", "15:00", "16:00", tomorrow.plusDays(1))
+        // Not really in the way
+        add("Free", "15:00", "16:00", tomorrow, CalendarContract.Events.AVAILABILITY to CalendarContract.Events.AVAILABILITY_FREE)
+        add("Cancelled", "15:00", "16:00", tomorrow, CalendarContract.Events.STATUS to CalendarContract.Events.STATUS_CANCELED)
+        val event = spokenEvent("Dentist", "15:00").toCalendarEvent("")
+        calendars.insertEvent(calendarId, spokenEvent("Birthday", null).toCalendarEvent(""))
+        assertEquals(emptyList<String>(), calendars.findOverlapping(event, emptySet()))
+
+        add("Around", "14:00", "17:00")
+        add("Within", "15:15", "15:30")
+        add("Reminder", "15:45", "15:45")
+        add("Weekly", "15:50", "", tomorrow.minusWeeks(3),
+            CalendarContract.Events.RRULE to "FREQ=WEEKLY", CalendarContract.Events.DURATION to "PT1H")
+        val meeting = addMeeting()
+        assertEquals(
+            listOf("Around", "Meeting", "Within", "Reminder", "Weekly"), calendars.findOverlapping(event, emptySet())
+        )
+        assertEquals(listOf("Around", "Within", "Reminder", "Weekly"), calendars.findOverlapping(event, setOf(meeting)))
+        // An all-day event doesn't get in the way of anything
+        assertEquals(emptyList<String>(), calendars.findOverlapping(spokenEvent("Holiday", null).toCalendarEvent(""), emptySet()))
+    }
+
+    private val tomorrow: LocalDate = LocalDate.now().plusDays(1)
 
     private companion object {
         const val ACCOUNT = "voice@local"

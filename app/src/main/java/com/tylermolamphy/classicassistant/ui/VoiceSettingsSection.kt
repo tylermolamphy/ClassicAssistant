@@ -481,7 +481,8 @@ private fun PendingSection(pending: List<Capture>, onRetry: () -> Unit, onDiscar
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    capture.unsaved.joinToString(", ") { it.item.title }.ifEmpty { null }
+                    (capture.unsaved.map { it.item } + capture.questions.map { it.item })
+                        .joinToString(", ") { it.title }.ifEmpty { null }
                         ?: capture.transcript
                         ?: "Recording from ${capture.spokenAtTime.format(RECORDED_AT)}",
                     style = MaterialTheme.typography.bodyLarge,
@@ -490,7 +491,9 @@ private fun PendingSection(pending: List<Capture>, onRetry: () -> Unit, onDiscar
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    capture.blockedReason ?: "Will be retried automatically",
+                    capture.blockedReason
+                        ?: if (capture.questions.isEmpty()) "Will be retried automatically"
+                        else "Overlaps with other events. “Retry now” asks whether to add it anyway.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -11,6 +11,10 @@ panel shows what was added, with buttons to undo it or open it in Google Calenda
 Both need an [OpenRouter](https://openrouter.ai) key. What you say and the text you
 share are sent there to work out what to add. If you're offline, events and tasks are added later.
 
+If an event overlaps with something that's already in your calendar, you're asked whether to add it
+anyway: volume up for yes, volume down for no. If you don't answer, or were offline, a
+notification asks.
+
 **Inbox Reminders**, under TickTick in the app, checks your TickTick inbox at the times you choose and
 notifies you if anything there has no date.
 

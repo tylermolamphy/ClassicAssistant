@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.ContentUris
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import android.provider.CalendarContract
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -46,7 +47,8 @@ class ShareActivity : ComponentActivity() {
         setContent {
             ClassicAssistantTheme {
                 val state by viewModel.state.collectAsState()
-                BackHandler(onBack = ::slideAway)
+                // Going back from a question means no
+                BackHandler { if (!viewModel.answer(add = false)) slideAway() }
                 AssistPanel(
                     visible = panelVisible,
                     state = state,
@@ -56,6 +58,7 @@ class ShareActivity : ComponentActivity() {
                     onUndoAll = viewModel::undoAll,
                     onEdit = ::openEvent,
                     onAddToCalendar = viewModel::addToCalendar,
+                    onAnswer = { viewModel.answer(it) },
                     onRetry = {},
                     onOpenSettings = { open(MainActivity.voiceSettingsIntent(this)) },
                     onClose = ::slideAway,
@@ -65,6 +68,19 @@ class ShareActivity : ComponentActivity() {
             }
         }
     }
+
+    /** If an event overlaps with others, volume up adds it anyway and volume down doesn't. */
+    private val volumeKeys = VolumeKeys(
+        view = { window.decorView },
+        onUp = { panelVisible && viewModel.answer(add = true) },
+        onDown = { panelVisible && viewModel.answer(add = false) }
+    )
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        volumeKeys.onKeyDown(keyCode) || super.onKeyDown(keyCode, event)
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        volumeKeys.onKeyUp(keyCode) || super.onKeyUp(keyCode, event)
 
     /** Apps may share styled text, which getStringExtra would ignore. */
     private fun sharedText(): String =

@@ -97,6 +97,12 @@ private class DeviceCalendar(
         return eventId to calendars.getCalendarName(calendarId).orEmpty()
     }
 
+    override suspend fun overlapping(event: CalendarEvent, except: Set<Long>): List<String> {
+        requirePermission()
+        return calendars.findOverlapping(event, except)
+            ?: throw ServiceException("The calendar couldn't be read.", retryable = true)
+    }
+
     private fun requirePermission() {
         if (!context.hasCalendarPermission()) {
             throw ServiceException("Allow calendar access in Settings first.", retryable = false)
