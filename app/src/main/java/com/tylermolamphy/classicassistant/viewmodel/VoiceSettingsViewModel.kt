@@ -13,12 +13,15 @@ import androidx.lifecycle.viewModelScope
 import com.tylermolamphy.classicassistant.assist.AssistGraph
 import com.tylermolamphy.classicassistant.assist.Capture
 import com.tylermolamphy.classicassistant.assist.CaptureWorker
+import com.tylermolamphy.classicassistant.assist.InboxReminderScheduler
+import com.tylermolamphy.classicassistant.assist.InboxReminders
 import com.tylermolamphy.classicassistant.assist.VoiceConfig
 import com.tylermolamphy.classicassistant.assist.WordCorrection
 import com.tylermolamphy.classicassistant.assist.hasPermission
 import com.tylermolamphy.classicassistant.data.PreferencesRepository
 import com.tylermolamphy.classicassistant.network.ServiceException
 import com.tylermolamphy.classicassistant.network.TickTickProject
+import java.time.LocalTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,6 +61,9 @@ class VoiceSettingsViewModel(application: Application) : AndroidViewModel(applic
     val config: StateFlow<VoiceConfig?> = preferences.voiceConfig
         .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val inboxReminders: StateFlow<InboxReminders> = preferences.inboxReminders
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InboxReminders())
 
     private val _setup = MutableStateFlow(SetupStatus())
     val setup: StateFlow<SetupStatus> = _setup.asStateFlow()
@@ -118,6 +124,8 @@ class VoiceSettingsViewModel(application: Application) : AndroidViewModel(applic
                     app.hasPermission(Manifest.permission.POST_NOTIFICATIONS)
             )
             loadPending()
+            // Android drops alarms when it force-stops an app
+            InboxReminderScheduler.sync(app)
         }
     }
 
@@ -140,6 +148,7 @@ class VoiceSettingsViewModel(application: Application) : AndroidViewModel(applic
     fun saveTickTickToken(token: String) {
         viewModelScope.launch {
             preferences.setTickTickToken(token.trim())
+            InboxReminderScheduler.sync(getApplication())
             checkTickTick()
         }
     }
@@ -152,7 +161,26 @@ class VoiceSettingsViewModel(application: Application) : AndroidViewModel(applic
     fun removeTickTickToken() {
         _tickTickCheck.value = KeyCheck.Idle
         _projects.value = emptyList()
-        viewModelScope.launch { preferences.setTickTickToken(null) }
+        viewModelScope.launch {
+            preferences.setTickTickToken(null)
+            InboxReminderScheduler.sync(getApplication())
+        }
+    }
+
+    fun setInboxReminders(enabled: Boolean) = changeInboxReminders { it.copy(enabled = enabled) }
+
+    fun addInboxReminder(time: LocalTime) = changeInboxReminders { it.with(time) }
+
+    fun removeInboxReminder(time: LocalTime) = changeInboxReminders { it.without(time) }
+
+    private fun changeInboxReminders(change: (InboxReminders) -> InboxReminders) {
+        viewModelScope.launch {
+            // Leaving the screen right away mustn't leave the alarm at an old time
+            withContext(NonCancellable) {
+                preferences.updateInboxReminders(change)
+                InboxReminderScheduler.sync(getApplication())
+            }
+        }
     }
 
     /** Null chooses the inbox. */

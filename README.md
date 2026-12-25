@@ -11,6 +11,9 @@ panel shows what was added, with buttons to undo it or open it in Google Calenda
 Both need an [OpenRouter](https://openrouter.ai) key. What you say and the text you
 share are sent there to work out what to add. If you're offline, events and tasks are added later.
 
+**Inbox Reminders**, under TickTick in the app, checks your TickTick inbox at the times you choose and
+notifies you if anything there has no date.
+
 **Recent Actions >** in the app shows what was heard and shared in the last hour, and what was added,
 with buttons to undo it.
 

@@ -37,6 +37,8 @@ data class TickTickTask(
     val createdAt: Instant?
         get() = id?.takeIf { it.length == 24 }
             ?.take(8)?.toLongOrNull(16)?.let(Instant::ofEpochSecond)
+
+    val isUndated: Boolean get() = startDate.isNullOrBlank() && dueDate.isNullOrBlank()
 }
 
 /** TickTick Open API, authorised with the user's personal API token. */

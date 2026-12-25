@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -14,13 +15,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,6 +34,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerDialog
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -36,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +52,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -52,12 +62,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tylermolamphy.classicassistant.assist.Capture
+import com.tylermolamphy.classicassistant.assist.InboxReminders
 import com.tylermolamphy.classicassistant.assist.WordCorrection
 import com.tylermolamphy.classicassistant.data.PreferencesRepository
 import com.tylermolamphy.classicassistant.network.TickTickProject
 import com.tylermolamphy.classicassistant.viewmodel.CorrectionRow
 import com.tylermolamphy.classicassistant.viewmodel.KeyCheck
 import com.tylermolamphy.classicassistant.viewmodel.VoiceSettingsViewModel
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
 @Composable
@@ -72,6 +84,7 @@ fun VoiceSettingsSection(
     val openRouterCheck by viewModel.openRouterCheck.collectAsState()
     val tickTickCheck by viewModel.tickTickCheck.collectAsState()
     val projects by viewModel.projects.collectAsState()
+    val inboxReminders by viewModel.inboxReminders.collectAsState()
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
 
@@ -154,6 +167,18 @@ fun VoiceSettingsSection(
                 projects = projects,
                 onOpen = { if (projects.isEmpty()) viewModel.checkTickTick() },
                 onSelect = viewModel::selectProject
+            )
+            InboxRemindersSection(
+                reminders = inboxReminders,
+                canNotify = setup.notifications,
+                onEnabledChange = { enabled ->
+                    viewModel.setInboxReminders(enabled)
+                    if (enabled && !setup.notifications && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+                onAdd = viewModel::addInboxReminder,
+                onRemove = viewModel::removeInboxReminder
             )
         }
 
@@ -276,6 +301,71 @@ private fun ProjectPicker(
                 )
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun InboxRemindersSection(
+    reminders: InboxReminders,
+    canNotify: Boolean,
+    onEnabledChange: (Boolean) -> Unit,
+    onAdd: (LocalTime) -> Unit,
+    onRemove: (LocalTime) -> Unit
+) {
+    val is24Hour = DateFormat.is24HourFormat(LocalContext.current)
+    val format = remember(is24Hour) { DateTimeFormatter.ofPattern(if (is24Hour) "HH:mm" else "h:mm a") }
+    var picking by rememberSaveable { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(reminders.enabled, role = Role.Checkbox, onValueChange = onEnabledChange)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // The whole row is what can be tapped
+        Checkbox(checked = reminders.enabled, onCheckedChange = null)
+        Column {
+            Text("Inbox Reminders", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "Notifies you if anything in your TickTick inbox has no date.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+    if (!reminders.enabled) return
+    if (!canNotify) {
+        Text(
+            "Allow notifications under Setup, or reminders can't be shown.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error
+        )
+    }
+    if (reminders.times.isEmpty()) {
+        Text("Add at least one time of day to check your inbox.", style = MaterialTheme.typography.bodyMedium)
+    }
+    reminders.times.forEach { time ->
+        val label = time.format(format)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            IconButton(onClick = { onRemove(time) }) {
+                Icon(Icons.Default.Close, contentDescription = "Remove $label")
+            }
+        }
+    }
+    OutlinedButton(onClick = { picking = true }) { Text("Add a time") }
+    if (picking) {
+        val picker = rememberTimePickerState(initialHour = 9, initialMinute = 0, is24Hour = is24Hour)
+        TimePickerDialog(
+            onDismissRequest = { picking = false },
+            title = { Text("Check inbox at") },
+            confirmButton = {
+                TextButton(onClick = { onAdd(LocalTime.of(picker.hour, picker.minute)); picking = false }) { Text("Add") }
+            },
+            dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } }
+        ) { TimePicker(picker) }
     }
 }
 
