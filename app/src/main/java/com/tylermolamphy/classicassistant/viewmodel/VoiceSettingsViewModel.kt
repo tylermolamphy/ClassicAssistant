@@ -206,6 +206,7 @@ class VoiceSettingsViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch(Dispatchers.IO) {
             AssistGraph.log(getApplication()).discarded(capture.id)
             store.remove(capture.id)
+            CaptureWorker.cancelQuestions(getApplication(), capture.id, capture.questions.map { it.index })
         }
     }
 

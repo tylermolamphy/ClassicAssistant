@@ -24,7 +24,8 @@ data class LogLine(
     /** What was added or removed. Null if it was refused, or logged before version 1.9.4. */
     val ref: SavedRef? = null
 ) {
-    enum class Result { ADDED, REFUSED, REMOVED }
+    /** [DECLINED] is an event that the user didn't want because it overlaps with others. */
+    enum class Result { ADDED, REFUSED, REMOVED, DECLINED }
 }
 
 /** What was heard or shared, and what came of it. [id] is that of the [Capture]. */

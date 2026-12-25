@@ -23,8 +23,20 @@ data class Entry(
     /** The name of the calendar or list it was added to. Set together with [ref]. */
     val destination: String = "",
     /** Why it can't be done and won't be retried, or null. Only for timers and alarms. */
-    val rejected: String? = null
-)
+    val rejected: String? = null,
+    /**
+     * Titles of the events this one overlaps with, if the user has to say whether to add it anyway.
+     * Empty if there's nothing to ask, or it has been answered.
+     */
+    val overlaps: List<String> = emptyList(),
+    /** Whether the user wants it even though it overlaps. */
+    val addAnyway: Boolean = false,
+    /** Whether the user doesn't want it because it overlaps. */
+    val declined: Boolean = false
+) {
+    /** Whether nothing more will be done about it. */
+    val isDone: Boolean get() = ref != null || rejected != null || declined
+}
 
 /**
  * A recording or shared text that hasn't been (completely) added yet, with the steps finished so far so that a retry
@@ -49,7 +61,14 @@ data class Capture(
     @SerialName("item") val legacyItem: SpokenItem? = null,
     @SerialName("taskSubmitted") val legacyTaskSubmitted: Boolean = false
 ) {
-    val unsaved: List<Entry> get() = entries.orEmpty().filter { it.ref == null && it.rejected == null }
+    /** What can be added without asking the user anything, but wasn't yet. */
+    val unsaved: List<Entry> get() = entries.orEmpty().filter { !it.isDone && it.overlaps.isEmpty() }
+
+    /** What the user has to answer before the rest can be added. */
+    val questions: List<Question>
+        get() = entries.orEmpty().mapIndexedNotNull { index, entry ->
+            if (entry.isDone || entry.overlaps.isEmpty()) null else Question(index, entry.item, entry.overlaps)
+        }
 
     val rejected: List<Rejected> get() = entries.orEmpty().mapNotNull { entry -> entry.rejected?.let { Rejected(entry.item, it) } }
 
@@ -66,6 +85,16 @@ class CaptureStore(private val directory: File) {
         override fun removeEldestEntry(eldest: Map.Entry<String, List<Entry>>) = size > MAX_FINISHED
     }
     private val takenBack = mutableSetOf<String>()
+    /** Captures whose questions are on a screen now, so that a notification needn't ask as well. */
+    private val asking = mutableSetOf<String>()
+
+    @Synchronized
+    fun isAsking(id: String): Boolean = id in asking
+
+    @Synchronized
+    fun setAsking(id: String, isAsking: Boolean) {
+        if (isAsking) asking += id else asking -= id
+    }
 
     @Synchronized
     fun add(wav: ByteArray, spokenAt: ZonedDateTime): Capture {

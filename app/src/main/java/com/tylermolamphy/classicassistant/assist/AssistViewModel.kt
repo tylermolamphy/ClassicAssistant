@@ -23,6 +23,8 @@ sealed interface AssistState {
     data object Listening : AssistState
     /** Sending the recording, of which the share [sent] has gone out, then waiting for replies. */
     data class Thinking(val sent: Float = 0f) : AssistState
+    /** Whether to add an event that overlaps with others. It's number [position] of [count] to ask about. */
+    data class Asking(val question: Question, val position: Int, val count: Int) : AssistState
     /** What was added from the recording [captureId], and what wasn't. */
     data class Saved(
         val captureId: String,
@@ -153,7 +155,7 @@ class AssistViewModel(application: Application) :
 
         mutableState.value = AssistState.Thinking()
         val capture = keep { store.add(wav, spokenAt) }
-        when (val outcome = process(capture)) {
+        when (val outcome = handle(capture) { sounds.play(R.raw.assist_problem) }) {
             is Outcome.Saved -> {
                 mutableState.value = outcome.toState(capture.id)
                 sounds.play(if (outcome.unsaved == null && outcome.rejected.isEmpty()) R.raw.assist_success else R.raw.assist_problem)
@@ -164,6 +166,7 @@ class AssistViewModel(application: Application) :
                 fail(AssistState.Message("Kept, but not added yet", outcome.reason, needsSettings = true))
             is Outcome.NotUnderstood ->
                 fail(AssistState.Message("Not sure what to add", canRetry = true))
+            Outcome.Declined -> mutableState.value = AssistState.Message(NOT_ADDED)
             Outcome.Nothing -> fail(AssistState.Message("Didn't catch that", canRetry = true))
         }
     }

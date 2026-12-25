@@ -71,6 +71,9 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay" />
         <receiver
+            android:name=".assist.AnswerReceiver"
+            android:exported="false" />
+        <receiver
             android:name=".assist.InboxReminderReceiver"
             android:exported="false">
             <intent-filter>

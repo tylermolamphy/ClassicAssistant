@@ -9,7 +9,6 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.AlarmClock
 import android.provider.CalendarContract
-import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -39,8 +38,8 @@ class AssistActivity : ComponentActivity() {
     private var closeJob: Job? = null
     private var startOnResume = false
     private var panelVisible by mutableStateOf(true)
-    /** Volume buttons pressed while listening, which mustn't change the volume when they're let go. */
-    private val heldVolumeKeys = mutableSetOf<Int>()
+    /** Whether existing events may be shown. */
+    private var isUnlocked by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,8 +50,11 @@ class AssistActivity : ComponentActivity() {
             ClassicAssistantTheme {
                 val state by viewModel.state.collectAsState()
                 BackHandler {
-                    viewModel.leave()
-                    slideAway()
+                    // Going back from a question means no
+                    if (!viewModel.answer(add = false)) {
+                        viewModel.leave()
+                        slideAway()
+                    }
                 }
                 AssistPanel(
                     visible = panelVisible,
@@ -63,10 +65,12 @@ class AssistActivity : ComponentActivity() {
                     onUndoAll = viewModel::undoAll,
                     onEdit = ::edit,
                     onAddToCalendar = viewModel::addToCalendar,
+                    onAnswer = { viewModel.answer(it) },
                     onRetry = viewModel::retry,
                     onOpenSettings = { openUnlocked(MainActivity.voiceSettingsIntent(this)) },
                     onClose = ::slideAway,
-                    onHidden = ::close
+                    onHidden = ::close,
+                    showExistingEvents = isUnlocked
                 )
             }
         }
@@ -86,6 +90,7 @@ class AssistActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        isUnlocked = !getSystemService(KeyguardManager::class.java).isKeyguardLocked
         // The microphone only works once the activity is in front
         if (startOnResume) {
             startOnResume = false
@@ -104,36 +109,27 @@ class AssistActivity : ComponentActivity() {
     }
 
     /**
-     * While listening, volume up finishes and volume down cancels, so that it can be used with
-     * gloves. If that went wrong, volume up tries again and volume down closes. The volume doesn't
-     * change then. At other times the buttons work as usual.
+     * While listening, volume up finishes and volume down cancels. If that went wrong, volume up tries
+     * again and volume down closes. If an event overlaps with others, volume up adds it anyway and volume
+     * down doesn't. At other times the buttons work as usual.
      */
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) {
-            return super.onKeyDown(keyCode, event)
+    private val volumeKeys = VolumeKeys(
+        view = { window.decorView },
+        onUp = {
+            viewModel.finishListening() || panelVisible && viewModel.answer(add = true) ||
+                offersRetry().also { if (it) viewModel.retry() }
+        },
+        onDown = {
+            panelVisible && viewModel.answer(add = false) ||
+                (viewModel.cancelListening() || offersRetry()).also { if (it) slideAway() }
         }
-        // Held down, it repeats
-        if (keyCode in heldVolumeKeys) return true
-        val handled = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-            viewModel.finishListening() || offersRetry().also { if (it) viewModel.retry() }
-        } else {
-            (viewModel.cancelListening() || offersRetry()).also { if (it) slideAway() }
-        }
-        if (!handled) return super.onKeyDown(keyCode, event)
-        heldVolumeKeys += keyCode
-        // Felt through gloves
-        window.decorView.performHapticFeedback(
-            when {
-                Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> HapticFeedbackConstants.VIRTUAL_KEY
-                keyCode == KeyEvent.KEYCODE_VOLUME_UP -> HapticFeedbackConstants.CONFIRM
-                else -> HapticFeedbackConstants.REJECT
-            }
-        )
-        return true
-    }
+    )
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        volumeKeys.onKeyDown(keyCode) || super.onKeyDown(keyCode, event)
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
-        heldVolumeKeys.remove(keyCode) || super.onKeyUp(keyCode, event)
+        volumeKeys.onKeyUp(keyCode) || super.onKeyUp(keyCode, event)
 
     private fun offersRetry(): Boolean =
         panelVisible && (viewModel.state.value as? AssistState.Message)?.canRetry == true

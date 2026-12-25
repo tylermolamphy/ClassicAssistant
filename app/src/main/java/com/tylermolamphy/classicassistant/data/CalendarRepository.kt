@@ -106,6 +106,54 @@ class CalendarRepository(private val contentResolver: ContentResolver) {
             }
         }
 
+    /**
+     * Titles of what is already in any calendar on this device during [event], except for the events
+     * [except], or null if that can't be read. What doesn't take up time isn't included: all-day
+     * events such as birthdays, and those that are declined, cancelled or marked as free.
+     */
+    suspend fun findOverlapping(event: CalendarEvent, except: Set<Long>): List<String>? = withContext(Dispatchers.IO) {
+        if (event.isAllDay) return@withContext emptyList()
+        val start = startMillis(event)
+        val end = endMillis(event)
+        val uri = CalendarContract.Instances.CONTENT_URI.buildUpon()
+            .also { ContentUris.appendId(it, start) }
+            .also { ContentUris.appendId(it, end) }
+            .build()
+        contentResolver.query(
+            uri,
+            arrayOf(
+                CalendarContract.Instances.EVENT_ID,
+                CalendarContract.Instances.TITLE,
+                CalendarContract.Instances.BEGIN,
+                CalendarContract.Instances.END,
+                CalendarContract.Instances.STATUS,
+                CalendarContract.Instances.AVAILABILITY,
+                CalendarContract.Instances.SELF_ATTENDEE_STATUS
+            ),
+            "${CalendarContract.Instances.VISIBLE} = 1 AND ${CalendarContract.Instances.ALL_DAY} = 0",
+            null,
+            "${CalendarContract.Instances.BEGIN} ASC"
+        )?.use { cursor ->
+            val titles = mutableListOf<String>()
+            while (cursor.moveToNext()) {
+                val begins = cursor.getLong(2)
+                // One without a length still takes up its start. One that only touches this doesn't overlap.
+                val overlaps = begins < end && maxOf(cursor.getLong(3), begins + 1) > start
+                val takesTime = cursor.getInt(4) != CalendarContract.Events.STATUS_CANCELED &&
+                    cursor.getInt(5) != CalendarContract.Events.AVAILABILITY_FREE &&
+                    cursor.getInt(6) != CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED
+                if (overlaps && takesTime && cursor.getLong(0) !in except) titles += cursor.getString(1).orEmpty()
+            }
+            titles.distinct()
+        }
+    }
+
+    /** Timed events without an end last an hour. */
+    private fun endMillis(event: CalendarEvent): Long {
+        val end = event.endTime?.let { event.endDate.atTime(it) } ?: event.startDate.atTime(event.startTime!!).plusHours(1)
+        return end.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    }
+
     /** All-day events start at midnight UTC, others in the phone's time zone. */
     private fun startMillis(event: CalendarEvent): Long {
         val start = if (event.isAllDay) {
@@ -118,7 +166,6 @@ class CalendarRepository(private val contentResolver: ContentResolver) {
 
     suspend fun insertEvent(calendarId: Long, event: CalendarEvent): Long? = withContext(Dispatchers.IO) {
         val timeZone = TimeZone.getDefault().id
-        val zoneId = ZoneId.systemDefault()
 
         val values = ContentValues().apply {
             put(CalendarContract.Events.CALENDAR_ID, calendarId)
@@ -133,10 +180,8 @@ class CalendarRepository(private val contentResolver: ContentResolver) {
                 put(CalendarContract.Events.DTEND, end.toInstant().toEpochMilli())
                 put(CalendarContract.Events.EVENT_TIMEZONE, "UTC")
             } else {
-                val start = event.startDate.atTime(event.startTime!!)
-                val end   = event.endTime?.let { event.endDate.atTime(it) } ?: start.plusHours(1)
                 put(CalendarContract.Events.DTSTART, startMillis(event))
-                put(CalendarContract.Events.DTEND, end.atZone(zoneId).toInstant().toEpochMilli())
+                put(CalendarContract.Events.DTEND, endMillis(event))
             }
 
             if (event.location.isNotBlank()) {

@@ -48,13 +48,37 @@ data class Rejected(val item: SpokenItem, val reason: String)
 /** Items from the same recording that aren't added yet. They will be retried if [reason] is null. */
 data class Unsaved(val count: Int, val reason: String?)
 
+/**
+ * An event that isn't added until the user says so, as it [overlaps] with events that have these
+ * titles. [index] is its place in [Capture.entries].
+ */
+data class Question(val index: Int, val item: SpokenItem, val overlaps: List<String>) {
+    /** Such as "Overlaps with Lunch and 2 more". Without [withTitles] it says nothing about the other events. */
+    fun describeOverlaps(withTitles: Boolean): String {
+        val named = overlaps.filter { withTitles && it.isNotBlank() }
+        val others = overlaps.size - 1
+        return "Overlaps with " + when {
+            named.isEmpty() -> if (overlaps.size == 1) "another event" else "${overlaps.size} other events"
+            others == 0 -> named.first()
+            named.size == 2 && others == 1 -> "${named[0]} and ${named[1]}"
+            else -> "${named.first()} and $others more"
+        }
+    }
+}
+
 sealed interface Outcome {
-    /** At least one item was added or rejected just now. [unsaved] is set if others weren't. */
+    /**
+     * At least one item was added or rejected just now, or needs an answer first. [unsaved] is set if
+     * others weren't added.
+     */
     data class Saved(
         val items: List<SavedItem>,
         val unsaved: Unsaved? = null,
-        val rejected: List<Rejected> = emptyList()
+        val rejected: List<Rejected> = emptyList(),
+        val questions: List<Question> = emptyList()
     ) : Outcome
+    /** Everything there was to add overlaps with other events, and the user didn't want it then. */
+    data object Declined : Outcome
     /** The recording had no words, or was already handled elsewhere. */
     data object Nothing : Outcome
     data class NotUnderstood(val transcript: String) : Outcome
@@ -86,6 +110,9 @@ interface EventStore {
     suspend fun find(event: CalendarEvent, afterId: Long, except: Set<Long>): Pair<Long, String>?
 
     suspend fun delete(eventId: Long): Boolean
+
+    /** Titles of the events that take place during [event], other than [except]. They may be blank. */
+    suspend fun overlapping(event: CalendarEvent, except: Set<Long>): List<String>
 }
 
 /**
@@ -125,14 +152,39 @@ class CaptureProcessor(
         outcome
     }
 
+    /**
+     * Stores whether to [add] the event that a [Question] was about anyway. [process] then does it.
+     * Does nothing if it was already answered, or the capture is gone.
+     */
+    suspend fun answer(captureId: String, index: Int, add: Boolean) = withContext(NonCancellable + Dispatchers.IO) {
+        LOCK.withLock {
+            val capture = store.get(captureId) ?: return@withLock
+            val question = capture.questions.find { it.index == index } ?: return@withLock
+            store.update(
+                capture.copy(
+                    entries = capture.entries.orEmpty().mapIndexed { i, entry ->
+                        if (i == index) entry.copy(overlaps = emptyList(), addAnyway = add, declined = !add) else entry
+                    }
+                )
+            )
+            if (!add) log.add(captureId, LogLine(question.item, LogLine.Result.DECLINED))
+        }
+    }
+
     /** What [LogEntry.status] should say. Items that were added or refused are already in the log. */
     private fun statusAfter(outcome: Outcome, entry: LogEntry): String? = when {
         // The user knows, and whatever was still going on then doesn't matter any more
         entry.status == AssistLog.DISCARDED -> entry.status
-        outcome is Outcome.Saved -> outcome.unsaved?.let { unsaved ->
-            val what = if (unsaved.count == 1) "1 more item" else "${unsaved.count} more items"
-            "$what not added yet. ${unsaved.reason ?: RETRIED}"
-        }
+        outcome is Outcome.Saved -> listOfNotNull(
+            outcome.questions.size.takeIf { it > 0 }?.let { count ->
+                if (count == 1) "1 event overlaps with others. $ASKED" else "$count events overlap with others. $ASKED"
+            },
+            outcome.unsaved?.let { unsaved ->
+                val what = if (unsaved.count == 1) "1 more item" else "${unsaved.count} more items"
+                "$what not added yet. ${unsaved.reason ?: RETRIED}"
+            }
+        ).joinToString(" ").ifEmpty { null }
+        outcome == Outcome.Declined -> null
         outcome is Outcome.NotUnderstood -> if (entry.isShared) "No event found" else "Nothing to add was found"
         outcome is Outcome.Blocked -> "Not added yet. ${outcome.reason}"
         outcome == Outcome.Later -> "Not added yet. $RETRIED"
@@ -238,7 +290,7 @@ class CaptureProcessor(
         // Timers are already running late, so don't let them wait for the network
         for (index in progress.entries.indices.sortedByDescending { progress.entries[it].item.isForClock }) {
             val entry = progress.entries[index]
-            if (entry.ref != null || entry.rejected != null) continue
+            if (entry.isDone) continue
             val isTask = entry.item.type == SpokenItem.Type.TASK
             // Don't wait for it again for every task
             if (isTask && tickTickDown) continue
@@ -250,7 +302,7 @@ class CaptureProcessor(
                 withContext(NonCancellable) {
                     val item = when (entry.item.type) {
                         SpokenItem.Type.TASK -> saveTask(index, progress, config)
-                        SpokenItem.Type.EVENT -> saveEvent(index, progress, capture)
+                        SpokenItem.Type.EVENT -> saveEvent(index, progress, capture) ?: return@withContext
                         SpokenItem.Type.TIMER, SpokenItem.Type.ALARM -> sendToClock(index, entry.item)
                     }
                     val noted = progress.update(index) { it.copy(ref = item.ref, destination = item.destination) }
@@ -280,7 +332,9 @@ class CaptureProcessor(
             }
         }
 
-        val wanted = if (failure == null) store.finish(capture.id) else store.contains(capture.id)
+        val questions = progress.questions
+        val isFinished = failure == null && questions.isEmpty()
+        val wanted = if (isFinished) store.finish(capture.id) else store.contains(capture.id)
         if (!wanted) {
             // What was added before it was discarded stays, unless it is being undone
             val undone = store.wasTakenBack(capture.id)
@@ -288,14 +342,12 @@ class CaptureProcessor(
             val refused = if (undone) emptyList() else rejected.values.toList()
             return if (left.isEmpty() && refused.isEmpty()) Outcome.Nothing else Outcome.Saved(left, rejected = refused)
         }
-        if (failure == null) {
-            return if (saved.isEmpty() && rejected.isEmpty()) Outcome.Nothing
-            else Outcome.Saved(saved.values.toList(), rejected = rejected.values.toList())
+        val outcome = failure?.let { recordFailure(capture.id, it) }
+        if (saved.isEmpty() && rejected.isEmpty() && questions.isEmpty()) {
+            return outcome ?: if (progress.entries.any { it.declined }) Outcome.Declined else Outcome.Nothing
         }
-        val outcome = recordFailure(capture.id, failure)
-        if (saved.isEmpty() && rejected.isEmpty()) return outcome
-        val reason = (outcome as? Outcome.Blocked)?.reason
-        return Outcome.Saved(saved.values.toList(), Unsaved(progress.unsavedCount, reason), rejected.values.toList())
+        val unsaved = outcome?.let { Unsaved(progress.unsavedCount, (it as? Outcome.Blocked)?.reason) }
+        return Outcome.Saved(saved.values.toList(), unsaved, rejected.values.toList(), questions)
     }
 
     private suspend fun removed(item: SavedItem): Boolean = try {
@@ -313,7 +365,11 @@ class CaptureProcessor(
     private inner class Progress(private var capture: Capture) {
         val entries: List<Entry> get() = capture.entries.orEmpty()
         val unsavedCount: Int get() = capture.unsaved.size
+        val questions: List<Question> get() = capture.questions
         val spokenAt = capture.spokenAtTime
+
+        /** The events added so far. */
+        val eventIds: Set<Long> get() = entries.mapNotNull { (it.ref as? SavedRef.Event)?.eventId }.toSet()
 
         /** Returns false if the capture was discarded. */
         fun update(index: Int, change: (Entry) -> Entry): Boolean {
@@ -346,7 +402,8 @@ class CaptureProcessor(
         return ServiceException("Something went wrong while adding this.", retryable = false, cause = this)
     }
 
-    private suspend fun saveEvent(index: Int, progress: Progress, capture: Capture): SavedItem {
+    /** Returns null, noting what is in the way, if the user has to be asked first. */
+    private suspend fun saveEvent(index: Int, progress: Progress, capture: Capture): SavedItem? {
         val entry = progress.entries[index]
         val item = entry.item
         // With several items a transcript is mostly about other things. Shared text is kept anyway, as
@@ -360,10 +417,16 @@ class CaptureProcessor(
         // An earlier attempt may have been killed between saving the event and noting it
         val existing = entry.eventsBefore?.let { before ->
             // The same thing may have been asked for twice in one recording
-            val others = progress.entries.mapNotNull { (it.ref as? SavedRef.Event)?.eventId }.toSet()
-            events.find(event, before, others)
+            events.find(event, before, progress.eventIds)
         }
         val (id, calendar) = existing ?: run {
+            if (!entry.addAnyway) {
+                // Checked again every time, as the calendar may have changed since. What was asked for
+                // in one go is meant to overlap.
+                val overlaps = events.overlapping(event, except = progress.eventIds)
+                if (overlaps != entry.overlaps) progress.begin(index) { it.copy(overlaps = overlaps) }
+                if (overlaps.isNotEmpty()) return null
+            }
             val newest = events.newestId()
             progress.begin(index) { it.copy(eventsBefore = newest) }
             events.save(event)
@@ -443,6 +506,7 @@ class CaptureProcessor(
     companion object {
         const val MAX_ATTEMPTS = 12
         const val TOO_FAR_AHEAD = "The Clock app can only set alarms for the next 24 hours."
+        private const val ASKED = "Waiting for your answer."
         private const val RETRIED = "It will be retried automatically."
         private const val MAX_TIMER_SECONDS = 24 * 60 * 60
         private val LOCK = Mutex()

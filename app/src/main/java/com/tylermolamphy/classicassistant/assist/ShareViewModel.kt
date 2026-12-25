@@ -35,10 +35,11 @@ class ShareViewModel(application: Application, private val savedState: SavedStat
             return AssistState.Message("Couldn't add it", "The phone's storage may be full.")
         }
         savedState[STORED] = true
-        return when (val outcome = process(capture)) {
+        return when (val outcome = handle(capture)) {
             is Outcome.Saved -> outcome.toState(capture.id)
             Outcome.Later -> AssistState.Message("Saved for later", "It will be added in the background.")
             is Outcome.Blocked -> AssistState.Message("Kept, but not added yet", outcome.reason, needsSettings = true)
+            Outcome.Declined -> AssistState.Message(NOT_ADDED)
             is Outcome.NotUnderstood, Outcome.Nothing ->
                 AssistState.Message("No event found", "Nothing was added to your calendar.")
         }

@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.tylermolamphy.classicassistant.network.ServiceException
 import java.time.Duration
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +32,19 @@ abstract class CaptureViewModel(
 
     protected val mutableState = MutableStateFlow(initial)
     val state: StateFlow<AssistState> = mutableState.asStateFlow()
+
+    /** Completed with the answer to the [AssistState.Asking] on screen. */
+    private var answer: CompletableDeferred<Boolean>? = null
+
+    /**
+     * Says whether to [add] the event on screen although it overlaps with others. Returns false and does
+     * nothing if that isn't being asked.
+     */
+    fun answer(add: Boolean): Boolean {
+        if (mutableState.value !is AssistState.Asking) return false
+        answer?.complete(add)
+        return true
+    }
 
     fun undo(ref: SavedRef) {
         val shown = mutableState.value as? AssistState.Saved ?: return
@@ -118,8 +132,57 @@ abstract class CaptureViewModel(
         add().also { CaptureWorker.enqueue(getApplication(), Duration.ofMinutes(2)) }
     }
 
+    /**
+     * Handles [capture] while the user waits, and asks about events that overlap with others, calling
+     * [onAsk] each time. If the user leaves without answering, a notification asks again.
+     */
+    protected suspend fun handle(capture: Capture, onAsk: suspend () -> Unit = {}): Outcome {
+        var outcome = process(capture)
+        while (true) {
+            val before = outcome as? Outcome.Saved ?: return outcome
+            if (before.questions.isEmpty()) return outcome
+            store.setAsking(capture.id, true)
+            askingAbout = capture.id
+            before.questions.forEachIndexed { position, question ->
+                val reply = CompletableDeferred<Boolean>().also { answer = it }
+                mutableState.value = AssistState.Asking(question, position + 1, before.questions.size)
+                // Can be answered while the sound plays
+                val sound = viewModelScope.launch { onAsk() }
+                val add = reply.await()
+                sound.cancel()
+                processor.answer(capture.id, question.index, add)
+            }
+            mutableState.value = AssistState.Thinking(sent = 1f)
+            stopAsking()
+            outcome = combine(capture, before, process(capture))
+        }
+    }
+
+    /** Everything that came of one capture, handled in two goes. */
+    private suspend fun combine(capture: Capture, before: Outcome.Saved, next: Outcome): Outcome {
+        if (next is Outcome.Saved) {
+            // One that took too long also has what was rejected before
+            return next.copy(items = before.items + next.items, rejected = (before.rejected + next.rejected).distinct())
+        }
+        if (before.items.isEmpty() && before.rejected.isEmpty()) return next
+        val unsaved = if (next == Outcome.Later || next is Outcome.Blocked) {
+            val left = withContext(Dispatchers.IO) { store.get(capture.id)?.unsaved?.size ?: 0 }
+            Unsaved(left, (next as? Outcome.Blocked)?.reason)
+        } else {
+            null
+        }
+        return Outcome.Saved(before.items, unsaved, before.rejected)
+    }
+
+    private var askingAbout: String? = null
+
+    private fun stopAsking() {
+        askingAbout?.let { store.setAsking(it, false) }
+        askingAbout = null
+    }
+
     /** Handles [capture] while the user waits. Anything that takes too long is finished in the background. */
-    protected suspend fun process(capture: Capture): Outcome {
+    private suspend fun process(capture: Capture): Outcome {
         val savedSoFar = mutableListOf<SavedItem>()
         val outcome = withTimeoutOrNull(INTERACTIVE_TIMEOUT_MS) {
             processor.process(
@@ -132,10 +195,11 @@ abstract class CaptureViewModel(
         } ?: run {
             val latest = withContext(Dispatchers.IO) { store.get(capture.id) }
             val rejected = latest?.rejected.orEmpty()
-            if (savedSoFar.isEmpty() && rejected.isEmpty()) return@run Outcome.Later
+            val questions = latest?.questions.orEmpty()
+            if (savedSoFar.isEmpty() && rejected.isEmpty() && questions.isEmpty()) return@run Outcome.Later
             // Took too long, but part of it was handled
             val left = latest?.unsaved?.size ?: 0
-            Outcome.Saved(savedSoFar.toList(), if (left > 0) Unsaved(left, reason = null) else null, rejected)
+            Outcome.Saved(savedSoFar.toList(), if (left > 0) Unsaved(left, reason = null) else null, rejected, questions)
         }
         val retry = outcome == Outcome.Later ||
             outcome is Outcome.Saved && outcome.unsaved != null && outcome.unsaved.reason == null
@@ -148,11 +212,13 @@ abstract class CaptureViewModel(
 
     /** The screen was left. Anything being worked on is finished in the background. */
     override fun onCleared() {
-        if (mutableState.value is AssistState.Thinking) CaptureWorker.enqueue(getApplication())
+        stopAsking()
+        if (mutableState.value.let { it is AssistState.Thinking || it is AssistState.Asking }) CaptureWorker.enqueue(getApplication())
     }
 
-    private companion object {
-        const val INTERACTIVE_TIMEOUT_MS = 25_000L
-        val RETRY_DELAY: Duration = Duration.ofSeconds(10)
+    protected companion object {
+        const val NOT_ADDED = "Not added"
+        private const val INTERACTIVE_TIMEOUT_MS = 25_000L
+        private val RETRY_DELAY: Duration = Duration.ofSeconds(10)
     }
 }
