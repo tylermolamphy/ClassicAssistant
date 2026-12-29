@@ -1,7 +1,8 @@
 
 ClassicAssistant is an Android app that replaces your phone's digital assistant: hold the power button, say
 "dentist Tuesday at 3" or "buy milk", and it's added to your calendar or
-TickTick. It can also set timers and alarms. That's it, that's the app. 
+TickTick. Or think out loud for up to five minutes: an idea becomes one TickTick task with everything you
+said in its description, and a subtask for each thing to do. It can also set timers and alarms. That's it, that's the app. 
 
 Oh, and it also registers as a share target so you can
 highlight text in any app, tap "Share", and it's added to your calendar. Text with several

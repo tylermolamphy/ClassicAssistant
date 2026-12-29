@@ -132,6 +132,32 @@ class IntentExtractorTest {
         assertEquals(listOf(null, "2026-12-22", "2026-12-16"), items.map { it.date })
     }
 
+    private fun parseIdea(subtasks: String) = IntentExtractor.parseReply(
+        """{"items":[{"type":"idea","title":"Garage workshop","subtasks":[$subtasks]}]}""", today
+    ).single()
+
+    @Test
+    fun `an idea is a task with subtasks`() {
+        val idea = parseIdea(
+            """{"title":"Measure the garage"},{"title":"Call Bob","start_date":"2026-12-18"},{"title":"Buy wood","start_time":"17:00"}"""
+        )
+        assertEquals(Type.TASK to true, idea.type to idea.isIdea)
+        assertEquals(
+            listOf(
+                SpokenItem.Subtask("Measure the garage"), SpokenItem.Subtask("Call Bob", "2026-12-18"),
+                SpokenItem.Subtask("Buy wood", "2026-12-15", "17:00")
+            ),
+            idea.subtasks
+        )
+        assertEquals("3 subtasks", idea.describeSubtasks())
+    }
+
+    @Test
+    fun `an idea with only one thing to do has no subtasks`() {
+        assertEquals(emptyList<SpokenItem.Subtask>(), parseIdea("""{"title":"Measure the garage"}""").subtasks)
+        assertNull(parseIdea("").describeSubtasks())
+    }
+
     @Test
     fun `reply wrapped in a code block still works`() {
         val reply = "```json\n{\"items\":[{\"type\":\"task\",\"title\":\"Buy milk\"}]}\n```"

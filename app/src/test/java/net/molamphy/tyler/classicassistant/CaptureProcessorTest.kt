@@ -10,6 +10,11 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import net.molamphy.tyler.classicassistant.assist.AssistLog
 import net.molamphy.tyler.classicassistant.assist.Capture
 import net.molamphy.tyler.classicassistant.assist.CaptureProcessor
@@ -188,6 +193,72 @@ class CaptureProcessorTest {
         runBlocking { processor().undo(ref) }
         val delete = requests().single()
         assertEquals("DELETE /tt/project/inbox123/task/t1", "${delete.method} ${delete.path}")
+    }
+
+    /** Longer than what other descriptions are cut off at. */
+    private val longSpeech = "I have been thinking about turning the garage into a workshop. ".repeat(40).trim()
+
+    private fun sentTask() = Json.parseToJsonElement(requests().single { it.path == "/tt/task" }.body.readUtf8()).jsonObject
+
+    @Test
+    fun `an idea is one task with everything that was said and its subtasks`() {
+        replyTranscript(longSpeech)
+        replyItems(
+            """{"type":"idea","title":"Garage workshop","subtasks":[{"title":"Measure it"},{"title":"Call Bob","start_date":"2026-12-18"}]}"""
+        )
+        replyCreated("t1", "Garage workshop")
+        assertEquals(SavedRef.Task("inbox1", "t1"), process(capture()).saved.single().ref)
+        val sent = sentTask()
+        assertEquals(setOf("title", "desc", "items"), sent.keys)
+        assertEquals(longSpeech, sent.getValue("desc").jsonPrimitive.content)
+        val (first, second) = sent.getValue("items").jsonArray.map { it.jsonObject }
+        assertEquals("""{"title":"Measure it","sortOrder":0}""", first.toString())
+        assertEquals("Call Bob", second.getValue("title").jsonPrimitive.content)
+        assertTrue(second.getValue("startDate").jsonPrimitive.content.startsWith("2026-12-18T00:00:00"))
+        assertTrue(second.getValue("isAllDay").jsonPrimitive.boolean)
+        val line = log.list().single().lines.single()
+        assertEquals("Added to Inbox: Garage workshop · 2 subtasks", line.describe(is24Hour = true))
+    }
+
+    @Test
+    fun `an idea without subtasks has everything that was said too`() {
+        replyTranscript(longSpeech); replyItems("""{"type":"idea","title":"Garage workshop","subtasks":[]}""")
+        replyCreated("t1", "Garage workshop")
+        process(capture())
+        val sent = sentTask()
+        assertEquals(setOf("title", "content"), sent.keys)
+        assertEquals(longSpeech, sent.getValue("content").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `long speech is kept even if the model finds nothing to add`() {
+        replyTranscript(longSpeech); replyItems()
+        replyCreated("t1", "x")
+        val title = process(capture()).titles.single()
+        assertEquals("I have been thinking about turning the garage into a…", title)
+        assertEquals(longSpeech, sentTask().getValue("content").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `an idea is still whole after a retry`() {
+        val capture = capture()
+        replyTranscript(longSpeech)
+        replyItems("""{"type":"idea","title":"Garage workshop","subtasks":[{"title":"Measure it"},{"title":"Call Bob"}]}""")
+        reply("", 503)
+        assertEquals(Outcome.Later, process(capture))
+        requests()
+        reply("""{"tasks":[]}"""); replyCreated("t1", "Garage workshop")
+        process(capture)
+        val sent = sentTask()
+        assertEquals(longSpeech, sent.getValue("desc").jsonPrimitive.content)
+        assertEquals(2, sent.getValue("items").jsonArray.size)
+    }
+
+    @Test
+    fun `long recordings get more time`() {
+        assertEquals(0L, OpenRouterClient.extraTimeMs(0))
+        assertEquals(0L, OpenRouterClient.extraTimeMs(30 * 32_000L))
+        assertEquals(135_000L, OpenRouterClient.extraTimeMs(300 * 32_000L))
     }
 
     @Test

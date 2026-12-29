@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import net.molamphy.tyler.classicassistant.network.OpenRouterClient
 import net.molamphy.tyler.classicassistant.network.ServiceException
 
 /**
@@ -184,7 +185,8 @@ abstract class CaptureViewModel(
     /** Handles [capture] while the user waits. Anything that takes too long is finished in the background. */
     private suspend fun process(capture: Capture): Outcome {
         val savedSoFar = mutableListOf<SavedItem>()
-        val outcome = withTimeoutOrNull(INTERACTIVE_TIMEOUT_MS) {
+        val extraMs = withContext(Dispatchers.IO) { OpenRouterClient.extraTimeMs(store.audioSize(capture.id)) }
+        val outcome = withTimeoutOrNull(INTERACTIVE_TIMEOUT_MS + extraMs) {
             processor.process(
                 capture.id,
                 onSent = { sent ->

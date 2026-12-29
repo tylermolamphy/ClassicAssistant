@@ -124,6 +124,9 @@ class CaptureStore(private val directory: File) {
         .mapNotNull(::read)
         .sortedBy { it.spokenAtTime.toInstant() }
 
+    /** The size of the recording in bytes, or 0 if there is none. */
+    fun audioSize(id: String): Long = wavFile(id).length()
+
     fun readAudio(id: String): ByteArray = wavFile(id).readBytes()
 
     /** Returns false, storing nothing, if the capture was removed in the meantime, e.g. discarded by the user. */

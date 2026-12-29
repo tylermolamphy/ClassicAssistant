@@ -114,7 +114,19 @@ class SilenceDetectorTest {
 
     @Test
     fun `long speech is cut off at the limit`() {
-        assertEquals(State.FINISHED to 30_000, run(SilenceDetector(frameMs), speech(40_000, 20, 4_000)))
+        assertEquals(State.FINISHED to 300_000, run(SilenceDetector(frameMs), speech(310_000, 20, 4_000)))
+    }
+
+    @Test
+    fun `someone thinking aloud may pause for longer`() {
+        for (noise in listOf(20, 300)) {
+            val pauses = List(4) { speech(16_000, noise, 6_000) + quiet(2_500, noise) }.flatten()
+            assertEquals("noise $noise", State.LISTENING, run(SilenceDetector(frameMs), pauses).first)
+
+            val (state, ms) = run(SilenceDetector(frameMs), speech(20_000, noise, 6_000) + quiet(6_000, noise))
+            assertEquals("noise $noise", State.FINISHED, state)
+            assertTrue("noise $noise took $ms", ms in 22_800..23_700)
+        }
     }
 
     @Test
