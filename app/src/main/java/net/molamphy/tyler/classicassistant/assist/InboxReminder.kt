@@ -112,13 +112,13 @@ class InboxReminderReceiver : BroadcastReceiver() {
         const val EXTRA_DUE = "due"
 
         /**
-         * WorkManager stores the class names of workers. Work from before an update that renamed them, as
-         * the one after 1.12.0 did, fails for good, so start it again.
+         * WorkManager stores the class names of workers, and an update can rename them, as the one after
+         * 1.12.0 did. Work from before then fails: for good if it's to run once, or every time if it repeats.
          */
         @VisibleForTesting
         fun restartWork(context: Context) {
             CaptureWorker.enqueue(context)
-            LogCleaner.restart(context)
+            LogCleaner.schedule(context)
         }
     }
 }
