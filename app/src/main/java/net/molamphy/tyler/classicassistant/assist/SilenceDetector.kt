@@ -8,13 +8,16 @@ import kotlin.math.sqrt
  * Decides when the user has finished speaking, from the loudness of successive audio frames.
  * Adapts to background noise, so it works in a quiet room and in a car. Either of two things ends
  * it: silence compared to the background, or compared to the user's voice. The latter is for when
- * others keep talking nearby.
+ * others keep talking nearby. Someone who has been speaking for [longSpeechMs] is thinking aloud, and may
+ * pause for longer.
  */
 class SilenceDetector(
     private val frameMs: Int,
     private val endSilenceMs: Int = 1_500,
     private val noSpeechTimeoutMs: Int = 6_000,
-    private val maxDurationMs: Int = 30_000
+    private val maxDurationMs: Int = MAX_DURATION_MS,
+    private val longSpeechMs: Int = 15_000,
+    private val longEndSilenceMs: Int = 3_000
 ) {
     enum class State { LISTENING, FINISHED, NO_SPEECH }
 
@@ -55,7 +58,9 @@ class SilenceDetector(
         }
         if (voice.isSpeaking) heardSpeech = true
 
-        val isDone = silentMs >= endSilenceMs || voice.silentMs >= endSilenceMs + VOICE_EXTRA_MS
+        val spokenForMs = elapsedMs - max(silentMs, voice.silentMs)
+        val allowedMs = if (spokenForMs >= longSpeechMs) longEndSilenceMs else endSilenceMs
+        val isDone = silentMs >= allowedMs || voice.silentMs >= allowedMs + VOICE_EXTRA_MS
         return when {
             heardSpeech && (isDone || elapsedMs >= maxDurationMs) -> State.FINISHED
             !heardSpeech && elapsedMs >= noSpeechTimeoutMs -> State.NO_SPEECH
@@ -70,13 +75,14 @@ class SilenceDetector(
         return 20 * log10(max(sqrt(sum / count), 1.0) / Short.MAX_VALUE)
     }
 
-    private companion object {
-        const val MIN_FLOOR_DB = -70.0
-        const val MAX_INITIAL_FLOOR_DB = -45.0
-        const val FLOOR_RISE_DB_PER_SECOND = 3.0
-        const val SPEECH_MARGIN_DB = 10.0
-        const val MIN_SPEECH_MS = 120
+    companion object {
+        const val MAX_DURATION_MS = 5 * 60_000
+        private const val MIN_FLOOR_DB = -70.0
+        private const val MAX_INITIAL_FLOOR_DB = -45.0
+        private const val FLOOR_RISE_DB_PER_SECOND = 3.0
+        private const val SPEECH_MARGIN_DB = 10.0
+        private const val MIN_SPEECH_MS = 120
         /** Going by the user's voice takes longer, as it's easier to mistake a pause for the end. */
-        const val VOICE_EXTRA_MS = 500
+        private const val VOICE_EXTRA_MS = 500
     }
 }

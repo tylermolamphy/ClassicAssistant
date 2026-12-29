@@ -110,7 +110,7 @@ class CaptureWorker(context: Context, parameters: WorkerParameters) :
     private fun notifySaved(captureId: String, items: List<SavedItem>) {
         val is24Hour = DateFormat.is24HourFormat(applicationContext)
         fun details(saved: SavedItem) =
-            listOfNotNull(saved.item.describeWhen(is24Hour), saved.destination).joinToString(" · ")
+            listOfNotNull(saved.item.describeWhen(is24Hour), saved.item.describeSubtasks(), saved.destination).joinToString(" · ")
 
         val single = items.singleOrNull()
         // A recording can be finished in several goes, so don't replace the earlier notification

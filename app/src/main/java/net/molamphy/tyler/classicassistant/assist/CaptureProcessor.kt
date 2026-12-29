@@ -301,7 +301,7 @@ class CaptureProcessor(
                 // Not cancellable: stopping between saving and noting it would add it twice
                 withContext(NonCancellable) {
                     val item = when (entry.item.type) {
-                        SpokenItem.Type.TASK -> saveTask(index, progress, config)
+                        SpokenItem.Type.TASK -> saveTask(index, progress, capture, config)
                         SpokenItem.Type.EVENT -> saveEvent(index, progress, capture) ?: return@withContext
                         SpokenItem.Type.TIMER, SpokenItem.Type.ALARM -> sendToClock(index, entry.item)
                     }
@@ -465,10 +465,10 @@ class CaptureProcessor(
         return next
     }
 
-    private suspend fun saveTask(index: Int, progress: Progress, config: VoiceConfig): SavedItem {
+    private suspend fun saveTask(index: Int, progress: Progress, capture: Capture, config: VoiceConfig): SavedItem {
         val entry = progress.entries[index]
         val client = tickTick(requireToken(config))
-        val task = entry.item.toTask(progress.spokenAt.zone, config.tickTickProjectId)
+        val task = entry.item.toTask(progress.spokenAt.zone, config.tickTickProjectId, capture.transcript)
         val existing = if (entry.submitted) findSubmitted(client, task, progress) else null
         val saved = existing ?: run {
             progress.begin(index) { it.copy(submitted = true) }
@@ -504,7 +504,11 @@ class CaptureProcessor(
     private fun blocked(reason: String) = ServiceException(reason, retryable = false)
 
     companion object {
-        const val MAX_ATTEMPTS = 12
+        /**
+         * Takes about 24 hours of failing while online: [CaptureWorker] waits twice as long each time, from
+         * 30 seconds up to Android's limit of 5 hours. Waiting for a connection doesn't count.
+         */
+        const val MAX_ATTEMPTS = 15
         const val TOO_FAR_AHEAD = "The Clock app can only set alarms for the next 24 hours."
         private const val ASKED = "Waiting for your answer."
         private const val RETRIED = "It will be retried automatically."

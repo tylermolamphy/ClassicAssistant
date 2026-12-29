@@ -22,7 +22,7 @@ android {
         targetSdk = 35
         versionCode = versionCodeProp
         // Always three numbers, as Obtainium can't compare 1.10 to 1.9.2. Prereleases use those of their tag
-        versionName = System.getenv("VERSION_NAME") ?: "1.12.0"
+        versionName = System.getenv("VERSION_NAME") ?: "1.13.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -69,7 +69,7 @@ android {
         unitTests.isReturnDefaultValues = true
         unitTests.all {
             // Asks the real model, which needs a key and costs a little
-            if (System.getenv("OPENROUTER_API_KEY").isNullOrBlank()) it.exclude("**/SharedTextLiveTest*")
+            if (System.getenv("OPENROUTER_API_KEY").isNullOrBlank()) it.exclude("**/*LiveTest*")
         }
     }
 

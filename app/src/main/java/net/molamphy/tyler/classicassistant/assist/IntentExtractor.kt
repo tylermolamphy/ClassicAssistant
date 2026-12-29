@@ -24,7 +24,10 @@ import net.molamphy.tyler.classicassistant.validation.InputValidation
 /** Turns a transcript into [SpokenItem]s using a text model, and checks the model's answer. */
 object IntentExtractor {
 
-    /** Returns an empty list if the transcript doesn't ask to add anything. */
+    /**
+     * Returns an empty list if the transcript doesn't ask to add anything. A long one is never dropped: if
+     * the model doesn't know what to do with it, it becomes an idea.
+     */
     suspend fun extract(
         client: OpenRouterClient,
         model: String,
@@ -32,7 +35,15 @@ object IntentExtractor {
         spokenAt: ZonedDateTime
     ): List<SpokenItem> {
         val reply = client.completeJson(model, systemPrompt(spokenAt), transcript, "spoken_items", SCHEMA)
-        return parseReply(reply, spokenAt.toLocalDate())
+        return parseReply(reply, spokenAt.toLocalDate()).ifEmpty {
+            if (transcript.length < MIN_IDEA_LENGTH) emptyList() else listOf(unnamedIdea(transcript))
+        }
+    }
+
+    /** An idea that is named after how it starts. */
+    private fun unnamedIdea(transcript: String): SpokenItem {
+        val start = transcript.trim().take(MAX_START_LENGTH).substringBeforeLast(' ').trimEnd(',', '.', ' ')
+        return SpokenItem(SpokenItem.Type.TASK, "$start…", isIdea = true)
     }
 
     internal fun systemPrompt(spokenAt: ZonedDateTime): String {
@@ -50,11 +61,13 @@ object IntentExtractor {
             - If unsure whether to split, don't.
             - A day or time that was said for the whole list applies to every entry: "tomorrow do dishes and take out trash" makes both due tomorrow. One said for a single entry applies only to that entry.
             - If the speaker corrects themselves, keep only the corrected version.
+            - When the speaker talks something through at length, such as thinking aloud about a project, plan or problem, make one "idea" entry for all of it, not an entry for each thing that comes up. Next to it, only make entries for events, timers and alarms that the speaker clearly asks to add. A list of separate things to do is not an idea, however long it is.
             - If there is nothing to add, for example noise or an unrelated question, items is empty.
 
             type:
             - "event": something that happens at a particular time or on particular days, such as an appointment, meeting, meal, trip or birthday.
             - "task": something to get done, such as "buy milk", "remind me to call mom at 5" or "finish the report by Friday".
+            - "idea": a longer train of thought about one subject, to look at later. What was said is kept with it in full.
             - "timer": only when asked for a timer or countdown, such as "set a timer for 10 minutes".
             - "alarm": only when asked for an alarm or to be woken up, such as "wake me up at 7". "Remind me to" is a task, even with a time.
             If unsure between event and task, choose "task".
@@ -68,7 +81,9 @@ object IntentExtractor {
             - duration: only for timers, as HH:MM:SS. "90 seconds" is 00:01:30.
             - repeat_days: only for alarms that repeat, as a comma-separated list of MON, TUE, WED, THU, FRI, SAT, SUN. "Weekdays" is MON,TUE,WED,THU,FRI. "Friday" alone means one date, "Fridays" or "every Friday" repeats.
             - location: only for events.
-            - notes: extra details that don't fit the other fields.
+            - subtasks: only for an idea in which the speaker mentions two or more concrete things to do. One entry for each, in the order spoken, with a short title that makes sense by itself. start_date and start_time are when it is due, only if that was said. Otherwise subtasks is empty. Never make up steps that weren't said.
+            - For an idea, title says what it is about, such as "Turn the garage into a workshop". If there is only one thing to do, title is that. Set start_date only if the whole idea has a due date.
+            - notes: extra details that don't fit the other fields. "" for an idea.
 
             Dates are in the future unless clearly stated otherwise. "Next Tuesday" means the first Tuesday after today. Only if a time was said without a date, use today, or tomorrow if that time has already passed. If a time has no AM or PM, choose the one that makes sense, such as 3 PM for a dentist at 3.
         """.trimIndent().replace(UPCOMING_PLACEHOLDER, upcomingDates(today))
@@ -97,7 +112,8 @@ object IntentExtractor {
 
     private fun toSpokenItem(fields: ReplyItem, spokenOn: LocalDate): SpokenItem {
         if (fields.type == "timer" || fields.type == "alarm") return toClockItem(fields)
-        if (fields.type != "event" && fields.type != "task") throw unusable()
+        val isIdea = fields.type == "idea"
+        if (fields.type != "event" && fields.type != "task" && !isIdea) throw unusable()
 
         val title = InputValidation.sanitizeTitle(fields.title) ?: throw unusable()
         val startTime = parseTime(fields.start_time)
@@ -106,13 +122,15 @@ object IntentExtractor {
         val shortTitle = InputValidation.truncate(title, InputValidation.MAX_TITLE_LENGTH)
 
         // An event needs a date; without one it can only be a to-do
-        if (fields.type == "task" || date == null) {
+        if (fields.type != "event" || date == null) {
             return SpokenItem(
                 type = SpokenItem.Type.TASK,
                 title = shortTitle,
                 date = date?.toString(),
                 startTime = startTime?.toString(),
-                notes = notes
+                notes = notes,
+                isIdea = isIdea,
+                subtasks = if (isIdea) toSubtasks(fields.subtasks, spokenOn) else emptyList()
             )
         }
 
@@ -130,6 +148,17 @@ object IntentExtractor {
             notes = notes
         )
     }
+
+    /** A single one would only repeat the idea, which has everything that was said anyway. */
+    private fun toSubtasks(subtasks: List<ReplySubtask>, spokenOn: LocalDate): List<SpokenItem.Subtask> =
+        subtasks.map { fields ->
+            val title = InputValidation.sanitizeTitle(fields.title) ?: throw unusable()
+            val time = parseTime(fields.start_time)
+            val date = parseDate(fields.start_date) ?: if (time != null) spokenOn else null
+            SpokenItem.Subtask(
+                InputValidation.truncate(title, InputValidation.MAX_TITLE_LENGTH), date?.toString(), time?.toString()
+            )
+        }.takeIf { it.size > 1 }.orEmpty()
 
     /** A missing duration or time is kept, so that the user can be told what to say. */
     private fun toClockItem(fields: ReplyItem): SpokenItem {
@@ -196,6 +225,9 @@ object IntentExtractor {
 
     internal val PROMPT_DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("EEEE yyyy-MM-dd", Locale.US)
     private const val UPCOMING_PLACEHOLDER = "{upcoming}"
+    /** About ten seconds of speech, in characters. */
+    private const val MIN_IDEA_LENGTH = 150
+    private const val MAX_START_LENGTH = 60
     private val DURATION = Regex("""(\d{1,4}):(\d{1,4}):(\d{1,5})""")
 
     @Serializable
@@ -213,8 +245,21 @@ object IntentExtractor {
         val duration: String = "",
         val repeat_days: String = "",
         val location: String = "",
-        val notes: String = ""
+        val notes: String = "",
+        val subtasks: List<ReplySubtask> = emptyList()
     )
+
+    @Suppress("PropertyName", "ConstructorParameterNaming")
+    @Serializable
+    private data class ReplySubtask(val title: String = "", val start_date: String = "", val start_time: String = "")
+
+    private val SUBTASK_SCHEMA: JsonObject = buildJsonObject {
+        val names = listOf("title", "start_date", "start_time")
+        put("type", "object")
+        putJsonObject("properties") { names.forEach { putJsonObject(it) { put("type", "string") } } }
+        putJsonArray("required") { names.forEach { add(JsonPrimitive(it)) } }
+        put("additionalProperties", false)
+    }
 
     private val ITEM_SCHEMA: JsonObject = buildJsonObject {
         val names = listOf(
@@ -227,12 +272,16 @@ object IntentExtractor {
                 putJsonObject(name) {
                     put("type", "string")
                     if (name == "type") {
-                        putJsonArray("enum") { listOf("event", "task", "timer", "alarm").forEach { add(JsonPrimitive(it)) } }
+                        putJsonArray("enum") { listOf("event", "task", "idea", "timer", "alarm").forEach { add(JsonPrimitive(it)) } }
                     }
                 }
             }
+            putJsonObject("subtasks") {
+                put("type", "array")
+                put("items", SUBTASK_SCHEMA)
+            }
         }
-        putJsonArray("required") { names.forEach { add(JsonPrimitive(it)) } }
+        putJsonArray("required") { (names + "subtasks").forEach { add(JsonPrimitive(it)) } }
         put("additionalProperties", false)
     }
 

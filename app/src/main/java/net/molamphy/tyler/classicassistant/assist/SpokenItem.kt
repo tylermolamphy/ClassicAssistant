@@ -10,6 +10,7 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlinx.serialization.Serializable
 import net.molamphy.tyler.classicassistant.model.CalendarEvent
+import net.molamphy.tyler.classicassistant.network.TickTickSubtask
 import net.molamphy.tyler.classicassistant.network.TickTickTask
 
 /**
@@ -17,6 +18,8 @@ import net.molamphy.tyler.classicassistant.network.TickTickTask
  * An event always has a [date]; without a [startTime] it is all-day. For a task, [date] and
  * [startTime] are when it is due. For an alarm they are when it rings, unless it repeats on
  * [repeatDays]. A timer only has [seconds]. The [title] of a timer or alarm is blank if it wasn't named.
+ * An idea is a task that was talked through at length: it gets everything that was said as its description,
+ * and may have [subtasks].
  * [corrected] has what a [WordCorrection] put into the recording, whether or not this item uses it.
  */
 @Serializable
@@ -31,8 +34,14 @@ data class SpokenItem(
     val notes: String = "",
     val seconds: Int? = null,
     val repeatDays: Set<DayOfWeek> = emptySet(),
-    val corrected: Set<String> = emptySet()
+    val corrected: Set<String> = emptySet(),
+    val isIdea: Boolean = false,
+    val subtasks: List<Subtask> = emptyList()
 ) {
+    /** Something to do for an idea. [date] and [startTime] are when it is due, as for a task. */
+    @Serializable
+    data class Subtask(val title: String, val date: String? = null, val startTime: String? = null)
+
     enum class Type { EVENT, TASK, TIMER, ALARM }
 
     /** Timers and alarms are handed to the Clock app, and only make sense right away. */
@@ -63,22 +72,43 @@ data class SpokenItem(
         )
     }
 
-    fun toTask(zone: ZoneId, projectId: String?): TickTickTask {
-        val due = date?.let {
-            LocalDate.parse(it)
-                .atTime(startTime?.let(LocalTime::parse) ?: LocalTime.MIDNIGHT)
-                .atZone(zone)
-                .format(TICKTICK_DATE)
-        }
+    /** [transcript] is everything that was said, which only an idea keeps. */
+    fun toTask(zone: ZoneId, projectId: String?, transcript: String? = null): TickTickTask {
+        val due = dueDate(date, startTime, zone)
+        val description = (if (isIdea) transcript else null) ?: notes.ifBlank { null }
+        val items = subtasks.mapIndexed { index, subtask ->
+            val subtaskDue = dueDate(subtask.date, subtask.startTime, zone)
+            TickTickSubtask(
+                title = subtask.title,
+                sortOrder = index.toLong(),
+                isAllDay = if (subtaskDue != null) subtask.startTime == null else null,
+                startDate = subtaskDue,
+                timeZone = if (subtaskDue != null) zone.id else null
+            )
+        }.ifEmpty { null }
         return TickTickTask(
             projectId = projectId,
             title = title,
-            content = notes.ifBlank { null },
+            // TickTick has another field for the description of a task with subtasks
+            content = description.takeIf { items == null },
+            desc = description.takeIf { items != null },
             isAllDay = if (due != null) startTime == null else null,
             startDate = due,
             dueDate = due,
-            timeZone = if (due != null) zone.id else null
+            timeZone = if (due != null) zone.id else null,
+            items = items
         )
+    }
+
+    private fun dueDate(date: String?, time: String?, zone: ZoneId): String? = date?.let {
+        LocalDate.parse(it).atTime(time?.let(LocalTime::parse) ?: LocalTime.MIDNIGHT).atZone(zone).format(TICKTICK_DATE)
+    }
+
+    /** Such as "3 subtasks", or null if there are none. */
+    fun describeSubtasks(): String? = when (subtasks.size) {
+        0 -> null
+        1 -> "1 subtask"
+        else -> "${subtasks.size} subtasks"
     }
 
     /** One-line summary of when it happens or how long it takes, or null for a task with no due date. */

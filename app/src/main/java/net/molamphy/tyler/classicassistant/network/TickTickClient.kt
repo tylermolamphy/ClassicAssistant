@@ -18,17 +18,32 @@ data class TickTickProject(
     val permission: String? = null
 )
 
-/** Dates use `yyyy-MM-dd'T'HH:mm:ssZ`. A null [projectId] means the inbox. */
+/** Dates are as in [TickTickTask]. */
+@Serializable
+data class TickTickSubtask(
+    val title: String? = null,
+    val sortOrder: Long? = null,
+    val isAllDay: Boolean? = null,
+    val startDate: String? = null,
+    val timeZone: String? = null
+)
+
+/**
+ * Dates use `yyyy-MM-dd'T'HH:mm:ssZ`. A null [projectId] means the inbox. The description is in [desc] if
+ * there are [items], which are subtasks, and in [content] otherwise.
+ */
 @Serializable
 data class TickTickTask(
     val id: String? = null,
     val projectId: String? = null,
     val title: String = "",
     val content: String? = null,
+    val desc: String? = null,
     val isAllDay: Boolean? = null,
     val startDate: String? = null,
     val dueDate: String? = null,
-    val timeZone: String? = null
+    val timeZone: String? = null,
+    val items: List<TickTickSubtask>? = null
 ) {
     /**
      * When the task was created, or null if unknown. The API doesn't return this, but task ids
