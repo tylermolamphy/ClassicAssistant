@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.tylermolamphy.classicassistant"
+    namespace = "net.molamphy.tyler.classicassistant"
     compileSdk {
         version = release(37) { minorApiLevel = 1 }
     }
