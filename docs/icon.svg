@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="18 18 72 72" fill="none">
+  <!-- The launcher icon (res/drawable/ic_launcher_*.xml), cropped to the area launchers show -->
+  <rect x="18" y="18" width="72" height="72" rx="16" fill="#F3EDF7"/>
+  <circle cx="54" cy="54" r="10" fill="#6750A4"/>
+  <path d="M51.73,28.1A26,26 0 0,1 79.9,56.27" stroke="#6750A4" stroke-width="4" stroke-linecap="round"/>
+  <path d="M56.27,79.9A26,26 0 0,1 28.1,51.73" stroke="#7D5260" stroke-width="4" stroke-linecap="round"/>
+</svg>
