@@ -483,6 +483,7 @@ private fun SavedRow.details(showDestination: Boolean): AnnotatedString? {
     val time = item.describeWhen(DateFormat.is24HourFormat(LocalContext.current))
     return listOfNotNull(
         time?.let { AnnotatedString(if (item.type == SpokenItem.Type.TASK) "Due $it" else it) },
+        item.describeSubtasks()?.let(::AnnotatedString),
         item.location.ifBlank { null }?.let(item::withBoldCorrections),
         saved.destination.takeIf { showDestination }?.let(::AnnotatedString)
     ).joinWithDots()

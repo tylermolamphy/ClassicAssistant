@@ -301,7 +301,7 @@ class CaptureProcessor(
                 // Not cancellable: stopping between saving and noting it would add it twice
                 withContext(NonCancellable) {
                     val item = when (entry.item.type) {
-                        SpokenItem.Type.TASK -> saveTask(index, progress, config)
+                        SpokenItem.Type.TASK -> saveTask(index, progress, capture, config)
                         SpokenItem.Type.EVENT -> saveEvent(index, progress, capture) ?: return@withContext
                         SpokenItem.Type.TIMER, SpokenItem.Type.ALARM -> sendToClock(index, entry.item)
                     }
@@ -465,10 +465,10 @@ class CaptureProcessor(
         return next
     }
 
-    private suspend fun saveTask(index: Int, progress: Progress, config: VoiceConfig): SavedItem {
+    private suspend fun saveTask(index: Int, progress: Progress, capture: Capture, config: VoiceConfig): SavedItem {
         val entry = progress.entries[index]
         val client = tickTick(requireToken(config))
-        val task = entry.item.toTask(progress.spokenAt.zone, config.tickTickProjectId)
+        val task = entry.item.toTask(progress.spokenAt.zone, config.tickTickProjectId, capture.transcript)
         val existing = if (entry.submitted) findSubmitted(client, task, progress) else null
         val saved = existing ?: run {
             progress.begin(index) { it.copy(submitted = true) }

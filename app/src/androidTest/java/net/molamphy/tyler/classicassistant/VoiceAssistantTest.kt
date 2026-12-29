@@ -549,6 +549,20 @@ class VoiceAssistantTest {
     }
 
     @Test
+    fun idea_showsItsSubtasks_andIsUndoneAsOne() {
+        val subtasks = JSONArray(listOf("Measure it", "Call Bob").map { JSONObject(mapOf("title" to it)) })
+        items = listOf(JSONObject(mapOf("type" to "idea", "title" to "Garage workshop", "subtasks" to subtasks)))
+        launch().use {
+            waitForText("Task added to Inbox")
+            compose.onNodeWithText("Garage workshop").assertExists()
+            compose.onNodeWithText("2 subtasks").assertExists()
+            compose.onNodeWithText("Undo").performClick()
+            waitForText("Removed")
+            assertEquals(1, requests.count { it.startsWith("DELETE ") })
+        }
+    }
+
+    @Test
     fun severalItems_canBeUndoneOneByOne() {
         items = listOf(task("Do dishes"), dentist(), task("Take out trash"))
         launch().use {

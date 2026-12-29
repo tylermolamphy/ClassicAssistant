@@ -1,6 +1,7 @@
 package net.molamphy.tyler.classicassistant.network
 
 import java.util.Base64
+import java.util.concurrent.TimeUnit
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -35,7 +36,7 @@ class OpenRouterClient(
                 put("format", "wav")
             }
             putPrivacy()
-        }, onSent)
+        }, onSent, extraMs = extraTimeMs(wav.size.toLong()))
         return (reply["text"] as? JsonPrimitive)?.contentOrNull?.trim() ?: throw unexpectedReply()
     }
 
@@ -80,10 +81,15 @@ class OpenRouterClient(
         path: String,
         model: String,
         json: JsonObject,
-        onSent: (Float) -> Unit = {}
+        onSent: (Float) -> Unit = {},
+        extraMs: Long = 0
     ): JsonObject {
         val body = ProgressRequestBody(json.toString().encodeToByteArray(), JSON_MEDIA_TYPE, onSent)
-        val text = http.send(SERVICE, request(path).post(body).build()) { code, reply -> error(code, reply, model) }
+        val client = if (extraMs == 0L) http else http.newBuilder()
+            .callTimeout(http.callTimeoutMillis + extraMs, TimeUnit.MILLISECONDS)
+            .readTimeout(http.readTimeoutMillis + extraMs, TimeUnit.MILLISECONDS)
+            .build()
+        val text = client.send(SERVICE, request(path).post(body).build()) { code, reply -> error(code, reply, model) }
         val reply = try {
             ServiceJson.parseToJsonElement(text).jsonObject
         } catch (e: SerializationException) {
@@ -119,9 +125,15 @@ class OpenRouterClient(
     private fun unexpectedReply(cause: Throwable? = null) =
         ServiceException("$SERVICE sent an unexpected reply.", retryable = true, cause = cause)
 
-    private companion object {
-        const val SERVICE = "OpenRouter"
+    companion object {
+        /** How much longer than usual to wait for the transcript of a WAV recording of [bytes], in milliseconds. */
+        fun extraTimeMs(bytes: Long): Long = ((bytes / WAV_BYTES_PER_MS - USUAL_RECORDING_MS) / 2).coerceAtLeast(0)
+
+        /** 16-bit mono at 16 kHz. */
+        private const val WAV_BYTES_PER_MS = 32
+        private const val USUAL_RECORDING_MS = 30_000
+        private const val SERVICE = "OpenRouter"
         /** Room for far more items than fit in one recording, so a list is never cut off. */
-        const val MAX_REPLY_TOKENS = 4000
+        private const val MAX_REPLY_TOKENS = 4000
     }
 }
