@@ -25,6 +25,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -232,20 +234,30 @@ class InboxReminderTest {
         assertFalse(alarmIsSet())
     }
 
-    /** As after an update in which the worker's class was renamed. */
+    /** As after an update in which the workers' classes were renamed. */
     @Test
     @SuppressLint("RestrictedApi")
     fun update_restartsWorkWhoseClassIsGone() {
         val manager = WorkManager.getInstance(context)
-        fun cleaner() = manager.getWorkInfosForUniqueWork(LogCleaner.WORK_NAME).get().single()
-        val stale = PeriodicWorkRequestBuilder<LogCleaner>(Duration.ofMinutes(15)).build()
-        stale.workSpec.workerClassName = "com.example.Gone"
-        manager.enqueueUniquePeriodicWork(LogCleaner.WORK_NAME, ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE, stale).result.get()
-        waitUntil("old work to fail") { cleaner().state == WorkInfo.State.FAILED }
+        fun info(name: String) = manager.getWorkInfosForUniqueWork(name).get().single()
+        val capture = OneTimeWorkRequestBuilder<CaptureWorker>().build()
+        capture.workSpec.workerClassName = "com.example.Gone"
+        manager.enqueueUniqueWork(CaptureWorker.WORK_NAME, ExistingWorkPolicy.REPLACE, capture).result.get()
+        waitUntil("old work to fail") { info(CaptureWorker.WORK_NAME).state == WorkInfo.State.FAILED }
+        // Tagged with the class it was made for, which tells it from the new work. Too early to run.
+        val cleaner = PeriodicWorkRequestBuilder<InboxReminderWorker>(Duration.ofMinutes(15))
+            .setInitialDelay(Duration.ofHours(1)).build()
+        manager.enqueueUniquePeriodicWork(
+            LogCleaner.WORK_NAME, ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE, cleaner
+        ).result.get()
 
         InboxReminderReceiver.restartWork(context)
-        waitUntil("new work") { cleaner().let { it.id != stale.id && it.state != WorkInfo.State.FAILED } }
+        waitUntil("new work") {
+            info(CaptureWorker.WORK_NAME).let { it.id != capture.id && it.state != WorkInfo.State.FAILED } &&
+                LogCleaner::class.java.name in info(LogCleaner.WORK_NAME).tags
+        }
         manager.cancelUniqueWork(CaptureWorker.WORK_NAME).result.get()
+        manager.cancelUniqueWork(LogCleaner.WORK_NAME).result.get()
     }
 
     private fun saved() = runBlocking { preferences.inboxReminders.first() }

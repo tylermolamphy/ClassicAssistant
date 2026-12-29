@@ -148,13 +148,5 @@ class LogCleaner(context: Context, parameters: WorkerParameters) : CoroutineWork
                 PeriodicWorkRequestBuilder<LogCleaner>(INTERVAL).setInitialDelay(AssistLog.KEPT_FOR).build()
             )
         }
-
-        /** Starts over, even if the work failed, which [schedule] can't change. Stops by itself if the log is empty. */
-        fun restart(context: Context) {
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                WORK_NAME, ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE,
-                PeriodicWorkRequestBuilder<LogCleaner>(INTERVAL).build()
-            )
-        }
     }
 }
