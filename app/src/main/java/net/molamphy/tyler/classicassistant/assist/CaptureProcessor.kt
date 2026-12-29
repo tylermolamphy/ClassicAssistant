@@ -504,7 +504,11 @@ class CaptureProcessor(
     private fun blocked(reason: String) = ServiceException(reason, retryable = false)
 
     companion object {
-        const val MAX_ATTEMPTS = 12
+        /**
+         * Takes about 24 hours of failing while online: [CaptureWorker] waits twice as long each time, from
+         * 30 seconds up to Android's limit of 5 hours. Waiting for a connection doesn't count.
+         */
+        const val MAX_ATTEMPTS = 15
         const val TOO_FAR_AHEAD = "The Clock app can only set alarms for the next 24 hours."
         private const val ASKED = "Waiting for your answer."
         private const val RETRIED = "It will be retried automatically."
