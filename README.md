@@ -8,10 +8,10 @@
 
 </div>
 
-ClassicAssistant is an Android app that replaces your phone's digital assistant: hold the power button, say "dentist Tuesday at 3" or "buy milk", and it's added to your calendar or TickTick. It can also set timers and alarms. *That's it, that's the app.*
+ClassicAssistant is an Android voice assistant app that replaces your phone's digital assistant: hold the power button, say "dentist Tuesday at 3" or "buy milk", and it's added to your local Google calendar or your [TickTick](https://ticktick.com) inbox. It can also set timers and alarms. *That's it, that's the app.*
 
-Oh, and it also registers as a share target, so on your phone you can highlight text in any app, tap "Share", and select ClassicAssistant to add it to your calendar. Text with several dates, such as "be there on Jul 4th, 12th and 15th at 5", adds separate events for each. 
+This was a stable feature of Android until they [decided](https://arstechnica.com/ai/2026/08/google-plans-to-kill-assistant-on-your-phone-on-september-4/) that removing features people rely on is fine when it aligns with their financial goals. 
 
-These were both stable features of Android until they [decided](https://arstechnica.com/ai/2026/08/google-plans-to-kill-assistant-on-your-phone-on-september-4/) that removing features people rely on is fine when it aligns with their financial goals. 
+So one day, out of frustration, I used an AI coding platform to get this feature back on my phone. The result is this very opinionated software meant for my own use cases. Please feel free to use it, fork it, or whatever you please, but I offer no guarantee or warranty. Consider it licensed [WTFPL](https://www.wtfpl.net/about/). 
 
-So, out of frustration, I asked [Claude](https://claude.ai/referral/LQlENKil2A?s=claude_ai) one day to get these features back. The result is this very opinionated software meant for my own use cases. Please feel free to use it, fork it, or whatever you please, but I offer no guarantee or warranty. Consider it licensed [WTFPL](https://www.wtfpl.net/about/). 
+To get started, you *could* install this app, add API keys for [TickTick](https://developer.ticktick.com/) and [OpenRouter](https://openrouter.ai/docs/api_reference/authentication#using-an-api-key), and try it out. But I highly recommend that you fork this repo and ask an LLM coding tool such as [Claude Code](https://claude.ai/referral/LQlENKil2A) to use this as a starting point and make your own thing! Writing your own software for your own use has never been easier, yet has never been [more at risk](https://keepandroidopen.org), so if you enjoyed this project, please [call](https://5calls.org) [your](https://resist.bot) [reps](https://www.house.gov/representatives/find-your-representative) about it!
