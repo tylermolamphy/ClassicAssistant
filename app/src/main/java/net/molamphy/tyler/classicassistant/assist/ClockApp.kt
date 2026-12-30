@@ -22,7 +22,10 @@ interface ClockApp {
     suspend fun setAlarm(time: LocalTime, repeatDays: Set<DayOfWeek>, label: String)
 }
 
-/** The phone's own Clock app. Android only lets it be asked while this app is on screen. */
+/**
+ * The phone's own Clock app. Android only lets it be asked while this app is on screen, or may display over other
+ * apps. Otherwise nothing happens, without an error.
+ */
 class DeviceClock(context: Context) : ClockApp {
     private val application = context.applicationContext as Application
     private var lastRequest: Request? = null

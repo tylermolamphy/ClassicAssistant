@@ -3,6 +3,7 @@ package net.molamphy.tyler.classicassistant.viewmodel
 import android.Manifest
 import android.app.Application
 import android.app.role.RoleManager
+import android.content.Intent
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.runtime.getValue
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import net.molamphy.tyler.classicassistant.BuildConfig
 import net.molamphy.tyler.classicassistant.assist.AssistGraph
 import net.molamphy.tyler.classicassistant.assist.Capture
 import net.molamphy.tyler.classicassistant.assist.CaptureWorker
@@ -34,12 +36,23 @@ import net.molamphy.tyler.classicassistant.assist.hasPermission
 import net.molamphy.tyler.classicassistant.data.PreferencesRepository
 import net.molamphy.tyler.classicassistant.network.ServiceException
 import net.molamphy.tyler.classicassistant.network.TickTickProject
+import net.molamphy.tyler.classicassistant.pebble.WatchApp
 
 /** Things outside the app's own settings that the assistant depends on. */
 data class SetupStatus(
     val isAssistant: Boolean = false,
     val microphone: Boolean = false,
-    val notifications: Boolean = false
+    val notifications: Boolean = false,
+    /** Null if there is no Pebble app on this phone. */
+    val watch: WatchStatus? = null
+)
+
+data class WatchStatus(
+    /** Whether the Pebble app was given this version of the watch app. */
+    val isCurrent: Boolean,
+    val wasInstalled: Boolean,
+    /** Whether timers and alarms can be set while the phone isn't in use. */
+    val canSetTimers: Boolean
 )
 
 /** A row of the word corrections. [id] stays the same while it's edited. */
@@ -121,11 +134,31 @@ class VoiceSettingsViewModel(application: Application) : AndroidViewModel(applic
                 isAssistant = isAssistant(),
                 microphone = app.hasPermission(Manifest.permission.RECORD_AUDIO),
                 notifications = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                    app.hasPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    app.hasPermission(Manifest.permission.POST_NOTIFICATIONS),
+                watch = watchStatus()
             )
             loadPending()
             // Android drops alarms when it force-stops an app
             InboxReminderScheduler.sync(app)
+        }
+    }
+
+    private suspend fun watchStatus(): WatchStatus? = withContext(Dispatchers.IO) {
+        val app = getApplication<Application>()
+        if (!WatchApp.canInstall(app)) return@withContext null
+        val installed = preferences.watchAppVersion.first()
+        WatchStatus(
+            isCurrent = installed == BuildConfig.WATCH_APP_VERSION,
+            wasInstalled = installed != null,
+            canSetTimers = Settings.canDrawOverlays(app)
+        )
+    }
+
+    /** Hands the watch app to the Pebble app, using [open] to open it. */
+    fun installWatchApp(open: (Intent) -> Boolean) {
+        viewModelScope.launch {
+            val intent = withContext(Dispatchers.IO) { WatchApp.installIntent(getApplication()) } ?: return@launch
+            if (open(intent)) preferences.setWatchAppVersion(BuildConfig.WATCH_APP_VERSION)
         }
     }
 

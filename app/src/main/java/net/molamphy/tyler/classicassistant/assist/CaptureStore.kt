@@ -52,6 +52,8 @@ data class Capture(
     val corrected: Set<String> = emptySet(),
     /** Whether [transcript] is text shared from another app rather than speech. There is no audio then. */
     val isShared: Boolean = false,
+    /** Whether it was spoken to the watch, so that the phone may not be in use. */
+    val isFromWatch: Boolean = false,
     /** What was asked for, or null if that isn't known yet. */
     val entries: List<Entry>? = null,
     val attempts: Int = 0,
@@ -97,9 +99,11 @@ class CaptureStore(private val directory: File) {
     }
 
     @Synchronized
-    fun add(wav: ByteArray, spokenAt: ZonedDateTime): Capture {
+    fun add(wav: ByteArray, spokenAt: ZonedDateTime, fromWatch: Boolean = false): Capture {
         directory.mkdirs()
-        val capture = Capture(id = UUID.randomUUID().toString(), spokenAt = spokenAt.toString())
+        val capture = Capture(
+            id = UUID.randomUUID().toString(), spokenAt = spokenAt.toString(), isFromWatch = fromWatch
+        )
         writeAtomically(wavFile(capture.id), wav)
         write(capture)
         return capture

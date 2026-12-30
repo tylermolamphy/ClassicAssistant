@@ -13,8 +13,11 @@ import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
@@ -47,6 +50,22 @@ class CaptureWorker(context: Context, parameters: WorkerParameters) :
             }
         }
         return if (retry) Result.retry() else Result.success()
+    }
+
+    /** Shown while working on what [enqueueUrgent] was called for, which only Android 11 and older need. */
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        NotificationManagerCompat.from(applicationContext).createNotificationChannel(
+            NotificationChannelCompat.Builder(WORKING_CHANNEL, NotificationManagerCompat.IMPORTANCE_MIN)
+                .setName("Working in the background")
+                .build()
+        )
+        return ForegroundInfo(
+            WORKING_ID,
+            NotificationCompat.Builder(applicationContext, WORKING_CHANNEL)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("Adding what you said")
+                .build()
+        )
     }
 
     /** Returns whether to try again later. */
@@ -155,6 +174,8 @@ class CaptureWorker(context: Context, parameters: WorkerParameters) :
     companion object {
         const val WORK_NAME = "captures"
         private const val CHANNEL = "voice_assistant"
+        private const val WORKING_CHANNEL = "working"
+        private const val WORKING_ID = 1
         private const val CAPTURE_ID = "captureId"
         private const val INDEX = "index"
         private const val ADD = "add"
@@ -178,11 +199,18 @@ class CaptureWorker(context: Context, parameters: WorkerParameters) :
         }
 
         /** Processes everything pending once online, after [delay]. Restarts any earlier backoff. */
-        fun enqueue(context: Context, delay: Duration = Duration.ZERO) {
+        fun enqueue(context: Context, delay: Duration = Duration.ZERO) =
+            enqueue(context) { setInitialDelay(delay) }
+
+        /** Like [enqueue], but doesn't let Android put it off while the phone is asleep in a pocket. */
+        fun enqueueUrgent(context: Context) =
+            enqueue(context) { setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST) }
+
+        private fun enqueue(context: Context, change: OneTimeWorkRequest.Builder.() -> Unit) {
             val request = OneTimeWorkRequestBuilder<CaptureWorker>()
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                .setInitialDelay(delay)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, Duration.ofSeconds(30))
+                .apply(change)
                 .build()
             WorkManager.getInstance(context)
                 .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, request)

@@ -118,6 +118,8 @@ class CaptureProcessorTest {
 
     /** Null stands for the background, where the Clock app can't be reached. */
     private var clock: FakeClock? = FakeClock()
+    /** Null stands for Android not letting the Clock app be opened from the background. */
+    private var watchClock: FakeClock? = null
     private val tuesdayEvening = ZonedDateTime.of(2026, 12, 15, 21, 30, 0, 0, ZoneId.of("America/New_York"))
 
     private fun processor(): CaptureProcessor {
@@ -128,6 +130,7 @@ class CaptureProcessorTest {
             { OpenRouterClient(http, it, server.url("/or").toString()) },
             { TickTickClient(http, it, server.url("/tt").toString()) },
             clock,
+            watchClock,
             { tuesdayEvening }
         )
     }
@@ -631,6 +634,29 @@ class CaptureProcessorTest {
         assertEquals(listOf("Buy milk"), second.titles)
         assertTrue(second.rejected.isEmpty())
         assertTrue(clock!!.calls.isEmpty())
+        assertTrue(store.list().isEmpty())
+    }
+
+    @Test
+    fun `a timer asked for on the watch is set in the background, unless it's late`() {
+        clock = null
+        fun ask(secondsAgo: Long, fromWatch: Boolean = true, seconds: Int = 30): Outcome.Saved {
+            replyTranscript("ten minute timer"); replyItems(timer("00:10:00", "Pasta"))
+            val wav = ByteArray(44 + seconds * 32_000)
+            return process(store.add(wav, tuesdayEvening.minusSeconds(secondsAgo), fromWatch)) as Outcome.Saved
+        }
+
+        assertTrue(ask(secondsAgo = 35).rejected.single().reason.contains("Display over other apps"))
+
+        watchClock = FakeClock()
+        assertEquals(SavedRef.Clock(true, 0), ask(secondsAgo = 35).items.single().ref)
+        assertEquals(listOf("timer 600 Pasta"), watchClock!!.calls)
+        // It took five minutes to say
+        assertEquals(1, ask(secondsAgo = 310, seconds = 300).items.size)
+
+        assertTrue(ask(secondsAgo = 200).rejected.single().reason.contains("no connection"))
+        assertTrue("not from the watch", ask(secondsAgo = 35, fromWatch = false).rejected.single().reason.contains("no connection"))
+        assertEquals(2, watchClock!!.calls.size)
         assertTrue(store.list().isEmpty())
     }
 

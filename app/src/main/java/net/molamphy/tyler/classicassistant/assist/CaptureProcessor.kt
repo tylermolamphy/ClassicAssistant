@@ -128,6 +128,8 @@ class CaptureProcessor(
     private val tickTick: (token: String) -> TickTickClient,
     /** Null in the background, where timers and alarms can't be set and would be late anyway. */
     private val clock: ClockApp? = null,
+    /** Sets what was asked for on the watch, for which this app isn't on screen. Null if Android doesn't allow that. */
+    private val watchClock: ClockApp? = null,
     private val now: () -> ZonedDateTime = ZonedDateTime::now
 ) {
     /**
@@ -303,7 +305,7 @@ class CaptureProcessor(
                     val item = when (entry.item.type) {
                         SpokenItem.Type.TASK -> saveTask(index, progress, capture, config)
                         SpokenItem.Type.EVENT -> saveEvent(index, progress, capture) ?: return@withContext
-                        SpokenItem.Type.TIMER, SpokenItem.Type.ALARM -> sendToClock(index, entry.item)
+                        SpokenItem.Type.TIMER, SpokenItem.Type.ALARM -> sendToClock(index, entry.item, capture)
                     }
                     val noted = progress.update(index) { it.copy(ref = item.ref, destination = item.destination) }
                     // Discarded while it was being added, so nobody else knows about it
@@ -435,11 +437,11 @@ class CaptureProcessor(
     }
 
     /** Errors thrown here are final: see [Rejected]. */
-    private suspend fun sendToClock(index: Int, item: SpokenItem): SavedItem {
+    private suspend fun sendToClock(index: Int, item: SpokenItem, capture: Capture): SavedItem {
         val isTimer = item.type == SpokenItem.Type.TIMER
         if (isTimer && item.seconds == null) throw blocked("Say how long it should run.")
         if (!isTimer && item.startTime == null) throw blocked("Say what time it should ring.")
-        if (clock == null) throw blocked("There was no connection when you asked. Ask again if you still need it.")
+        val clock = clockFor(capture)
 
         val done = if (isTimer) {
             val seconds = requireNotNull(item.seconds)
@@ -453,6 +455,18 @@ class CaptureProcessor(
             dated
         }
         return SavedItem(done, "Clock", SavedRef.Clock(isTimer, index))
+    }
+
+    private fun clockFor(capture: Capture): ClockApp {
+        if (clock != null) return clock
+        // It was spoken from then on
+        val finishedAt = capture.spokenAtTime.plusSeconds(store.audioSize(capture.id) / WAV_BYTES_PER_SECOND)
+        val isRecent = Duration.between(finishedAt, now()) < RECENT
+        if (!capture.isFromWatch || !isRecent) {
+            throw blocked("There was no connection when you asked. Ask again if you still need it.")
+        }
+        return watchClock
+            ?: throw blocked("To set timers and alarms from your watch, allow “Display over other apps” in Settings.")
     }
 
     /** The day an alarm will ring. The Clock app can't be given a date, only the next time it's [time]. */
@@ -510,6 +524,9 @@ class CaptureProcessor(
          */
         const val MAX_ATTEMPTS = 15
         const val TOO_FAR_AHEAD = "The Clock app can only set alarms for the next 24 hours."
+        /** How long after speaking to the watch a timer can still be set. */
+        private val RECENT = Duration.ofMinutes(2)
+        private const val WAV_BYTES_PER_SECOND = 32_000
         private const val ASKED = "Waiting for your answer."
         private const val RETRIED = "It will be retried automatically."
         private const val MAX_TIMER_SECONDS = 24 * 60 * 60

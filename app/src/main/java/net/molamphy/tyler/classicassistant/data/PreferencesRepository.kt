@@ -35,6 +35,7 @@ class PreferencesRepository(private val context: Context) {
         private val TICKTICK_TOKEN = stringPreferencesKey("ticktick_token")
         private val TICKTICK_PROJECT_ID = stringPreferencesKey("ticktick_project_id")
         private val TICKTICK_PROJECT_NAME = stringPreferencesKey("ticktick_project_name")
+        private val WATCH_APP_VERSION = stringPreferencesKey("watch_app_version")
         private val WORD_CORRECTIONS = stringPreferencesKey("word_corrections")
 
         private val INBOX_REMINDERS = booleanPreferencesKey("inbox_reminders")
@@ -133,6 +134,13 @@ class PreferencesRepository(private val context: Context) {
 
     private fun MutablePreferences.setOrRemove(key: Preferences.Key<String>, value: String?) {
         if (value == null) remove(key) else set(key, value)
+    }
+
+    /** The version of the watch app that was last handed to the Pebble app, or null. */
+    val watchAppVersion: Flow<String?> = context.dataStore.data.map { it[WATCH_APP_VERSION] }
+
+    suspend fun setWatchAppVersion(version: String) {
+        context.dataStore.edit { it[WATCH_APP_VERSION] = version }
     }
 
     suspend fun setSelectedCalendarId(id: Long) {
