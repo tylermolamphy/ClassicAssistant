@@ -19,6 +19,8 @@ permissions:
   pull-requests: write
 
 env:
+  PEBBLE_TOOL: 5.5.1
+  PEBBLE_SDK: "4.44"
   # Maven Central sometimes rate-limits GitHub's runners (HTTP 429). Keep retrying each
   # download for about two minutes (1 s, 2 s, 4 s, ...) instead of giving up after 3 seconds.
   GRADLE_OPTS: >-
@@ -57,6 +59,25 @@ jobs:
             echo "::error::Version '$VERSION' needs three numbers, such as 1.10.0. Obtainium can't compare it otherwise."
             exit 1
           fi
+
+      - name: Restore the Pebble SDK
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/pebble-sdk
+          key: pebble-sdk-${{ env.PEBBLE_SDK }}-${{ env.PEBBLE_TOOL }}
+
+      # Gradle puts it in the APK
+      - name: Build watch app
+        working-directory: watchapp
+        run: |
+          pipx install uv
+          uv tool install "pebble-tool==$PEBBLE_TOOL" --python 3.13
+          export PATH="$HOME/.local/bin:$PATH"
+          if ! pebble sdk list | grep -q "^$PEBBLE_SDK (active)"; then
+            # It asks to accept the licenses. "yes" is cut off at the end, which isn't a failure.
+            (yes || true) | pebble sdk install "$PEBBLE_SDK"
+          fi
+          pebble build
 
       - name: Run unit tests & build debug APK
         run: ./gradlew test assembleDebug
@@ -101,6 +122,11 @@ jobs:
             APK_PATH="app/build/outputs/apk/release/app-release.apk"
           else
             APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          fi
+          # It would build without, but then nobody could install the watch app
+          if ! unzip -l "$APK_PATH" | grep -q ClassicAssistant.pbw; then
+            echo "::error::The watch app is missing from the APK."
+            exit 1
           fi
           APK_SIZE=$(du -h "$APK_PATH" | cut -f1)
           echo "size=${APK_SIZE}" >> "$GITHUB_OUTPUT"

@@ -3,6 +3,7 @@ package net.molamphy.tyler.classicassistant.assist
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.provider.Settings
 import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import java.io.File
@@ -14,6 +15,7 @@ import net.molamphy.tyler.classicassistant.network.OpenRouterClient
 import net.molamphy.tyler.classicassistant.network.ServiceException
 import net.molamphy.tyler.classicassistant.network.TickTickClient
 import net.molamphy.tyler.classicassistant.network.defaultHttpClient
+import net.molamphy.tyler.classicassistant.pebble.WatchRecordings
 import okhttp3.OkHttpClient
 
 /** Builds the voice assistant's parts. UI tests replace the microphone and network. */
@@ -32,6 +34,14 @@ object AssistGraph {
 
     fun captureStore(context: Context): CaptureStore = store ?: synchronized(this) {
         store ?: CaptureStore(File(context.applicationContext.noBackupFilesDir, "captures")).also { store = it }
+    }
+
+    @Volatile
+    private var recordings: WatchRecordings? = null
+
+    fun watchRecordings(context: Context): WatchRecordings = recordings ?: synchronized(this) {
+        recordings ?: WatchRecordings(File(context.applicationContext.noBackupFilesDir, "watch"), captureStore(context))
+            .also { recordings = it }
     }
 
     @Volatile
@@ -57,7 +67,8 @@ object AssistGraph {
             config = { preferences.voiceConfig.first() },
             openRouter = ::openRouter,
             tickTick = ::tickTick,
-            clock = if (onScreen) clockFactory(app) else null
+            clock = if (onScreen) clockFactory(app) else null,
+            watchClock = if (Settings.canDrawOverlays(app)) clockFactory(app) else null
         )
     }
 }

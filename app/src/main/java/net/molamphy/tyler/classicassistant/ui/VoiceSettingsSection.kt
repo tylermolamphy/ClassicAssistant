@@ -71,6 +71,7 @@ import net.molamphy.tyler.classicassistant.network.TickTickProject
 import net.molamphy.tyler.classicassistant.viewmodel.CorrectionRow
 import net.molamphy.tyler.classicassistant.viewmodel.KeyCheck
 import net.molamphy.tyler.classicassistant.viewmodel.VoiceSettingsViewModel
+import net.molamphy.tyler.classicassistant.viewmodel.WatchStatus
 
 @Composable
 fun VoiceSettingsSection(
@@ -127,6 +128,22 @@ fun VoiceSettingsSection(
                 detail = "Tells you when something is added later.",
                 action = if (setup.notifications) null else "Allow"
             ) { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
+        setup.watch?.let { watch ->
+            HorizontalDivider()
+            SectionTitle("Pebble watch")
+            WatchRows(
+                watch,
+                onInstall = { viewModel.installWatchApp { context.open(it) } },
+                onAllowTimers = {
+                    context.open(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.fromParts("package", context.packageName, null)
+                        ),
+                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                    )
+                }
+            )
         }
 
         HorizontalDivider()
@@ -227,6 +244,32 @@ private fun SetupRow(
         }
         if (action != null) TextButton(onClick = onClick) { Text(action) }
     }
+}
+
+@Composable
+private fun WatchRows(watch: WatchStatus, onInstall: () -> Unit, onAllowTimers: () -> Unit) {
+    SetupRow(
+        done = watch.isCurrent,
+        title = "Watch app",
+        detail = when {
+            watch.isCurrent -> "Listens as soon as you open it. Up is done, down is cancel."
+            watch.wasInstalled -> "There is a new version."
+            else -> "Adds what you say to your watch. The Pebble app installs it, and has to allow the microphone."
+        },
+        action = when {
+            watch.isCurrent -> "Reinstall"
+            watch.wasInstalled -> "Update"
+            else -> "Install"
+        },
+        onClick = onInstall
+    )
+    SetupRow(
+        done = watch.canSetTimers,
+        title = "Timers and alarms",
+        detail = "To set them from your watch, Android requires “Display over other apps”.",
+        action = if (watch.canSetTimers) null else "Allow",
+        onClick = onAllowTimers
+    )
 }
 
 /** Saved keys are never shown again, only replaced, tested or removed. */
@@ -507,14 +550,15 @@ private fun PendingSection(pending: List<Capture>, onRetry: () -> Unit, onDiscar
 
 private val RECORDED_AT = DateTimeFormatter.ofPattern("MMM d, HH:mm")
 
-/** Opens the first of [intents] that this device supports. */
-private fun Context.open(vararg intents: Intent) {
+/** Opens the first of [intents] that this device supports. Returns false if there is none. */
+private fun Context.open(vararg intents: Intent): Boolean {
     for (intent in intents) {
         try {
             startActivity(intent)
-            return
+            return true
         } catch (_: ActivityNotFoundException) {
             // Try the next one
         }
     }
+    return false
 }

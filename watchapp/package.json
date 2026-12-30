@@ -1,0 +1,35 @@
+{
+  "name": "classicassistant",
+  "author": "Tyler Molamphy",
+  "version": "1.0.0",
+  "private": true,
+  "keywords": ["pebble-app"],
+  "dependencies": {},
+  "pebble": {
+    "displayName": "ClassicAssistant",
+    "uuid": "9b0f6c1e-3d0a-4c39-8a57-5f1d2f7f4c61",
+    "sdkVersion": "3",
+    "manifestVersion": 2,
+    "usesPermissions": ["WatchMicrophone"],
+    "enableMultiJS": false,
+    "targetPlatforms": ["emery", "flint", "gabbro"],
+    "watchapp": { "watchface": false },
+    "messageKeys": {
+      "SESSION": 0,
+      "SEQUENCE": 1,
+      "AUDIO": 2,
+      "TOTAL": 3,
+      "CANCEL": 4,
+      "FINISH": 5
+    },
+    "companionApp": {
+      "android": {
+        "url": "https://github.com/tylermolamphy/ClassicAssistant/releases/latest",
+        "apps": [{ "package": "net.molamphy.tyler.classicassistant" }]
+      }
+    },
+    "resources": {
+      "media": [{ "type": "bitmap", "name": "MENU_ICON", "file": "menu_icon.png", "menuIcon": true }]
+    }
+  }
+}
